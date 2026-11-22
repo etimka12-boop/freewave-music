@@ -1,0 +1,18 @@
+services:
+  freewave:
+    build: .
+    container_name: freewave-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DATA_DIR=/data
+      - FFMPEG_BIN=ffmpeg
+    volumes:
+      - ./data:/data
+    # Optional: uncomment if you run a local proxy on the host (e.g. 127.0.0.1:8080)
+    # network_mode: host
+    deploy:
+      resources:
+        limits:
+          memory: 512M
