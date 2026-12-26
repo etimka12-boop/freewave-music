@@ -1,0 +1,494 @@
+{
+  "stats": {
+    "cached_tracks": 120,
+    "favorites_count": 18,
+    "playlists_count": 2,
+    "inbox_unseen": 0
+  },
+  "wave_modes": [
+    {
+      "id": "balance",
+      "title": "Поток",
+      "subtitle": "Умный баланс вкуса",
+      "accent": "crimson"
+    },
+    {
+      "id": "balance:drive",
+      "title": "Драйв",
+      "subtitle": "Энергия и бас",
+      "accent": "orange"
+    },
+    {
+      "id": "balance:chill",
+      "title": "Чилл",
+      "subtitle": "Спокойный грув",
+      "accent": "teal"
+    },
+    {
+      "id": "balance:deep",
+      "title": "Ночь",
+      "subtitle": "Глубокая атмосфера",
+      "accent": "indigo"
+    },
+    {
+      "id": "discovery",
+      "title": "Открытия",
+      "subtitle": "Свежие находки",
+      "accent": "violet"
+    }
+  ],
+  "recent": [
+    {
+      "id": 101,
+      "fingerprint": "neon pulse::midnight drive",
+      "artist": "Neon Pulse",
+      "title": "Midnight Drive",
+      "album": "Afterglow",
+      "duration_s": 198,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_00.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 102,
+      "fingerprint": "aurora drive::crystal skyline",
+      "artist": "Aurora Drive",
+      "title": "Crystal Skyline",
+      "album": "Northern Lights",
+      "duration_s": 214,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_01.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 103,
+      "fingerprint": "solar echo::horizon line",
+      "artist": "Solar Echo",
+      "title": "Horizon Line",
+      "album": "Solstice",
+      "duration_s": 185,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_02.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 104,
+      "fingerprint": "midnight synth::velvet static",
+      "artist": "Midnight Synth",
+      "title": "Velvet Static",
+      "album": "Analog Dreams",
+      "duration_s": 226,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_03.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 105,
+      "fingerprint": "velvet horizon::emerald rain",
+      "artist": "Velvet Horizon",
+      "title": "Emerald Rain",
+      "album": "Deep Orbit",
+      "duration_s": 174,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_04.jpg",
+      "stream_path": "",
+      "liked": false
+    },
+    {
+      "id": 106,
+      "fingerprint": "lunar drift::amber reflections",
+      "artist": "Lunar Drift",
+      "title": "Amber Reflections",
+      "album": "Satellite",
+      "duration_s": 205,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_05.jpg",
+      "stream_path": "",
+      "liked": true
+    }
+  ],
+  "favorites": [
+    {
+      "id": 101,
+      "fingerprint": "neon pulse::midnight drive",
+      "artist": "Neon Pulse",
+      "title": "Midnight Drive",
+      "album": "Afterglow",
+      "duration_s": 198,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_00.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 102,
+      "fingerprint": "aurora drive::crystal skyline",
+      "artist": "Aurora Drive",
+      "title": "Crystal Skyline",
+      "album": "Northern Lights",
+      "duration_s": 214,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_01.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 103,
+      "fingerprint": "solar echo::horizon line",
+      "artist": "Solar Echo",
+      "title": "Horizon Line",
+      "album": "Solstice",
+      "duration_s": 185,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_02.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 104,
+      "fingerprint": "midnight synth::velvet static",
+      "artist": "Midnight Synth",
+      "title": "Velvet Static",
+      "album": "Analog Dreams",
+      "duration_s": 226,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_03.jpg",
+      "stream_path": "",
+      "liked": true
+    },
+    {
+      "id": 106,
+      "fingerprint": "lunar drift::amber reflections",
+      "artist": "Lunar Drift",
+      "title": "Amber Reflections",
+      "album": "Satellite",
+      "duration_s": 205,
+      "bitrate_kbps": 320,
+      "source": "catalog",
+      "is_uncensored": true,
+      "catalog_ref": "",
+      "cover_url": "",
+      "cover_proxy_path": "cov_05.jpg",
+      "stream_path": "",
+      "liked": true
+    }
+  ],
+  "playlists": [
+    {
+      "id": 1,
+      "title": "❤️ Любимые",
+      "source": "favorites",
+      "total_count": 18,
+      "covers": [
+        "cov_00.jpg",
+        "cov_01.jpg",
+        "cov_02.jpg",
+        "cov_03.jpg"
+      ],
+      "has_source_url": false,
+      "share_code": ""
+    },
+    {
+      "id": 2,
+      "title": "Daily Mix",
+      "source": "custom",
+      "total_count": 12,
+      "covers": [
+        "cov_04.jpg",
+        "cov_05.jpg"
+      ],
+      "has_source_url": false,
+      "share_code": ""
+    }
+  ],
+  "top_artists": [
+    {
+      "artist_id": "1001",
+      "name": "Neon Pulse",
+      "nb_fan": 420000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_00.jpg"
+    },
+    {
+      "artist_id": "1002",
+      "name": "Aurora Drive",
+      "nb_fan": 315000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_01.jpg"
+    },
+    {
+      "artist_id": "1003",
+      "name": "Solar Echo",
+      "nb_fan": 280000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_02.jpg"
+    },
+    {
+      "artist_id": "1004",
+      "name": "Midnight Synth",
+      "nb_fan": 195000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_03.jpg"
+    },
+    {
+      "artist_id": "1005",
+      "name": "Velvet Horizon",
+      "nb_fan": 160000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_04.jpg"
+    },
+    {
+      "artist_id": "1006",
+      "name": "Lunar Drift",
+      "nb_fan": 140000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_05.jpg"
+    }
+  ],
+  "new_releases": [
+    {
+      "album_id": "90001",
+      "release_key": "neon_pulse_afterglow",
+      "artist": "Neon Pulse",
+      "artist_id": "1001",
+      "title": "Afterglow",
+      "record_type": "album",
+      "release_date": "2026-12-20",
+      "track_count": 10,
+      "cover_url": "",
+      "cover_proxy_path": "cov_00.jpg",
+      "match_reason": "Новый релиз"
+    },
+    {
+      "album_id": "90002",
+      "release_key": "aurora_drive_northern_lights",
+      "artist": "Aurora Drive",
+      "artist_id": "1002",
+      "title": "Northern Lights",
+      "record_type": "ep",
+      "release_date": "2026-12-18",
+      "track_count": 6,
+      "cover_url": "",
+      "cover_proxy_path": "cov_01.jpg",
+      "match_reason": "Похожий стиль"
+    }
+  ],
+  "search": {
+    "query": "Neon Pulse",
+    "artists": [
+      {
+        "artist_id": "1001",
+        "name": "Neon Pulse",
+        "nb_fan": 420000,
+        "picture_url": "",
+        "picture_proxy_path": "cov_00.jpg"
+      },
+      {
+        "artist_id": "1002",
+        "name": "Aurora Drive",
+        "nb_fan": 315000,
+        "picture_url": "",
+        "picture_proxy_path": "cov_01.jpg"
+      },
+      {
+        "artist_id": "1003",
+        "name": "Solar Echo",
+        "nb_fan": 280000,
+        "picture_url": "",
+        "picture_proxy_path": "cov_02.jpg"
+      },
+      {
+        "artist_id": "1004",
+        "name": "Midnight Synth",
+        "nb_fan": 195000,
+        "picture_url": "",
+        "picture_proxy_path": "cov_03.jpg"
+      }
+    ],
+    "tracks": [
+      {
+        "id": 101,
+        "fingerprint": "neon pulse::midnight drive",
+        "artist": "Neon Pulse",
+        "title": "Midnight Drive",
+        "album": "Afterglow",
+        "duration_s": 198,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_00.jpg",
+        "stream_path": "",
+        "liked": true
+      },
+      {
+        "id": 102,
+        "fingerprint": "aurora drive::crystal skyline",
+        "artist": "Aurora Drive",
+        "title": "Crystal Skyline",
+        "album": "Northern Lights",
+        "duration_s": 214,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_01.jpg",
+        "stream_path": "",
+        "liked": true
+      },
+      {
+        "id": 103,
+        "fingerprint": "solar echo::horizon line",
+        "artist": "Solar Echo",
+        "title": "Horizon Line",
+        "album": "Solstice",
+        "duration_s": 185,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_02.jpg",
+        "stream_path": "",
+        "liked": true
+      },
+      {
+        "id": 104,
+        "fingerprint": "midnight synth::velvet static",
+        "artist": "Midnight Synth",
+        "title": "Velvet Static",
+        "album": "Analog Dreams",
+        "duration_s": 226,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_03.jpg",
+        "stream_path": "",
+        "liked": true
+      }
+    ]
+  },
+  "artist_detail": {
+    "artist": {
+      "artist_id": "1001",
+      "name": "Neon Pulse",
+      "nb_fan": 420000,
+      "picture_url": "",
+      "picture_proxy_path": "cov_00.jpg"
+    },
+    "tracks": [
+      {
+        "id": 101,
+        "fingerprint": "neon pulse::midnight drive",
+        "artist": "Neon Pulse",
+        "title": "Midnight Drive",
+        "album": "Afterglow",
+        "duration_s": 198,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_00.jpg",
+        "stream_path": "",
+        "liked": true
+      },
+      {
+        "id": 102,
+        "fingerprint": "aurora drive::crystal skyline",
+        "artist": "Aurora Drive",
+        "title": "Crystal Skyline",
+        "album": "Northern Lights",
+        "duration_s": 214,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_01.jpg",
+        "stream_path": "",
+        "liked": true
+      },
+      {
+        "id": 103,
+        "fingerprint": "solar echo::horizon line",
+        "artist": "Solar Echo",
+        "title": "Horizon Line",
+        "album": "Solstice",
+        "duration_s": 185,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_02.jpg",
+        "stream_path": "",
+        "liked": true
+      },
+      {
+        "id": 104,
+        "fingerprint": "midnight synth::velvet static",
+        "artist": "Midnight Synth",
+        "title": "Velvet Static",
+        "album": "Analog Dreams",
+        "duration_s": 226,
+        "bitrate_kbps": 320,
+        "source": "catalog",
+        "is_uncensored": true,
+        "catalog_ref": "",
+        "cover_url": "",
+        "cover_proxy_path": "cov_03.jpg",
+        "stream_path": "",
+        "liked": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+services:
+  freewave:
+    build: .
+    container_name: freewave-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DATA_DIR=/data
+      - FFMPEG_BIN=ffmpeg
+    ports:
+      # Exposed on localhost by default for Caddy/Nginx TLS reverse proxy.
+      # For direct LAN access without reverse proxy, change to "8098:8098".
+      - "127.0.0.1:8098:8098"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8098/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # Optional: uncomment if you run a local proxy on the host (e.g. 127.0.0.1:1080)
+    # network_mode: host
+    deploy:
+      resources:
+        limits:
+          memory: 768M

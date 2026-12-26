@@ -1,0 +1,297 @@
+name: FreeWave Universal Release & Checks
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Optional server HTTPS URL to pre-bake into clients (leave empty for Universal build)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy-and-server-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Syntax check & server unit tests
+        env:
+          BOT_TOKEN: "123456:test_ci_token"
+          ADMIN_IDS: "1"
+        run: |
+          python -m py_compile run.py bot/*.py bot/handlers/*.py bot/providers/*.py
+          python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Privacy & secret guard check
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          patterns = [
+              ("hardcoded bot token", re.compile(r"BOT_TOKEN\s*=\s*\d{6,}:[A-Za-z0-9_-]{20,}")),
+              ("hardcoded API token", re.compile(r"(APP_API_TOKEN|DOCK_API_TOKEN)\s*=\s*[A-Za-z0-9_-]{12,}")),
+              ("hardcoded t.me bot URL", re.compile(r"https://t\.me/[A-Za-z0-9_]{3,}\?start=app_login")),
+              ("hardcoded home directory", re.compile(r"/home/[A-Za-z0-9_-]+/")),
+          ]
+          bad = []
+          for p in root.rglob("*"):
+              if not p.is_file() or any(part in (".git", "__pycache__") for part in p.parts):
+                  continue
+              if p.suffix.lower() in (".png", ".ico", ".jpg", ".jpeg", ".webp", ".xcassets"):
+                  continue
+              if p.as_posix().startswith(".github/workflows/") or p.name == ".env.example":
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for label, pat in patterns:
+                  if pat.search(txt):
+                      bad.append(f"{p}: matched {label}")
+          if (root / ".env").exists() or (root / "wallets.txt").exists() or list(root.rglob("*.sqlite3")):
+              bad.append("Committed .env, wallets.txt, or sqlite3 database found")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("Privacy & secret guard passed cleanly.")
+          PY
+
+  build-windows-universal:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: privacy-and-server-check
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/windows
+
+      - name: Run Rust unit tests
+        working-directory: clients/windows
+        env:
+          FREEWAVE_API_URL: ${{ github.event.inputs.api_url || secrets.FREEWAVE_API_URL || '' }}
+        run: cargo test
+
+      - name: Build Native Rust Release Binary
+        working-directory: clients/windows
+        env:
+          FREEWAVE_API_URL: ${{ github.event.inputs.api_url || secrets.FREEWAVE_API_URL || '' }}
+        run: cargo build --release
+
+      - name: Build NSIS Setup Installer
+        working-directory: clients/windows
+        shell: pwsh
+        run: |
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+          }
+          & $makensis installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
+
+      - name: Verify binaries and stage artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release_out | Out-Null
+          $portable = Get-Item "clients/windows/target/release/freewave.exe"
+          $setup = Get-Item "clients/windows/FreeWave-Windows-Setup.exe"
+          if (-not $portable -or $portable.Length -lt 1MB) { throw "Portable exe missing or too small" }
+          if (-not $setup -or $setup.Length -lt 1MB) { throw "Setup exe missing or too small" }
+          Copy-Item $portable.FullName "release_out/FreeWave-Windows-Portable.exe"
+          Copy-Item $setup.FullName "release_out/FreeWave-Windows-Setup.exe"
+          Get-ChildItem release_out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeWave-Windows
+          path: release_out/*.exe
+          retention-days: 14
+
+  build-android-universal:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: privacy-and-server-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare signing keystore (secret or public CI keystore)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          SECRET_KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/release.p12
+            echo "ANDROID_KEYSTORE_PASS=${SECRET_KS_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${SECRET_KS_ALIAS:-freewave}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore /tmp/release.p12 \
+              -storetype PKCS12 \
+              -alias freewave \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass freewave-public \
+              -keypass freewave-public \
+              -dname "CN=FreeWave, O=FreeWave Open Source, C=US"
+            echo "ANDROID_KEYSTORE_PASS=freewave-public" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=freewave" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=freewave-public" >> "$GITHUB_ENV"
+          fi
+          ls -lh /tmp/release.p12
+
+      - name: Build signed universal release APK
+        working-directory: clients/android
+        env:
+          FREEWAVE_API_URL: ${{ github.event.inputs.api_url || secrets.FREEWAVE_API_URL || '' }}
+          ANDROID_KEYSTORE_FILE: /tmp/release.p12
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Verify APK signature and package output
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          APK=$(ls clients/android/app/build/outputs/apk/release/*.apk | head -n1)
+          "$BT/apksigner" verify --verbose "$APK"
+          mkdir -p release_out
+          cp "$APK" release_out/FreeWave-Android-Universal.apk
+          ls -lh release_out/FreeWave-Android-Universal.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeWave-Android
+          path: release_out/FreeWave-Android-Universal.apk
+          retention-days: 14
+
+  build-ios-universal:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: privacy-and-server-check
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: clients/ios
+        run: xcodegen generate
+
+      - name: Build unsigned universal iOS IPA (for SideStore / AltStore / Sideloadly)
+        working-directory: clients/ios
+        env:
+          FREEWAVE_API_URL: ${{ github.event.inputs.api_url || secrets.FREEWAVE_API_URL || '' }}
+        run: |
+          if [ -n "$FREEWAVE_API_URL" ]; then
+            plutil -replace FreeWaveAPIBaseURL -string "$FREEWAVE_API_URL" Sources/Info.plist
+          fi
+          mkdir -p artifacts/ipa Payload
+          xcodebuild build \
+            -project FreeWave.xcodeproj \
+            -scheme FreeWave \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build_ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          APP_PATH=$(find build_ios/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          test -f "$APP_PATH/FreeWave"
+          file "$APP_PATH/FreeWave"
+          cp -R "$APP_PATH" Payload/FreeWave.app
+          zip -qry artifacts/ipa/FreeWave-iOS-Universal.ipa Payload
+          rm -rf Payload
+          IPA_SIZE=$(stat -f%z artifacts/ipa/FreeWave-iOS-Universal.ipa)
+          test "$IPA_SIZE" -gt 1048576
+          ls -lh artifacts/ipa/FreeWave-iOS-Universal.ipa
+
+      - name: Verify SwiftUI & UI test target compilation
+        working-directory: clients/ios
+        run: |
+          xcodebuild build-for-testing \
+            -project FreeWave.xcodeproj \
+            -scheme FreeWave \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeWave-iOS
+          path: clients/ios/artifacts/ipa/FreeWave-iOS-Universal.ipa
+          retention-days: 14
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows-universal, build-android-universal, build-ios-universal]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist_artifacts
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh dist_artifacts
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat <<'EOF' > /tmp/release_notes.md
+          ## 🎧 FreeWave ${TAG_NAME} — Универсальная Self-Hosted музыкальная экосистема
+
+          Собственная self-hosted аудиотека: Telegram-бот + три нативных клиента поверх единой базы SQLite. Только для личного и образовательного использования (код предоставляется «как есть» по лицензии MIT без медиафайлов).
+
+          ### 📦 Универсальные сборки в релизе
+          - **Windows Установщик (`FreeWave-Windows-Setup.exe`) и Портативная версия (`FreeWave-Windows-Portable.exe`)** — чистый Rust (`egui` + `rodio`), трей, медиа-клавиши Windows (SMTC) даже при скрытом окне, авто-переключение аудиовыхода (наушники ↔ колонки), 5-полосный эквалайзер, кроссфейд и приём треков по Connect.
+          - **Android (`FreeWave-Android-Universal.apk`)** — Kotlin + Jetpack Compose + Media3 ExoPlayer, кнопки ❤️/👎 на экране блокировки, офлайн-кэш, эквалайзер, импорт/синхронизация плейлистов, входящие от друзей и передача музыки на ПК.
+          - **iOS (`FreeWave-iOS-Universal.ipa`)** — SwiftUI + AVPlayer 120 Гц Liquid Glass, DJ-эффекты (*Slowed+Reverb, Nightcore, Lo-Fi, 8D*), офлайн-кэш и Connect. Установка через SideStore, AltStore или Sideloadly.
+
+          ### 🚀 Быстрое подключение
+          - В этих сборках **нет чужих серверов или личных данных**: при первом запуске просто введи адрес своего сервера (например `https://music.example.com`) — приложение само подтянет твоего Telegram-бота и запросит одноразовый 6-значный код `/app`.
+          - Или сделай **Fork** и добавь секрет `FREEWAVE_API_URL` в GitHub Actions, чтобы адрес сразу вшивался при сборке.
+          - **Подробные гайды:** [🇷🇺 На русском (`docs/SELF_HOSTING_GUIDE.md`)](docs/SELF_HOSTING_GUIDE.md) • [🇬🇧 English (`docs/SELF_HOSTING_GUIDE.en.md`)](docs/SELF_HOSTING_GUIDE.en.md)
+          EOF
+          sed -i "s/\${TAG_NAME}/$TAG_NAME/g" /tmp/release_notes.md
+          gh release create "$TAG_NAME" dist_artifacts/* \
+            --repo "$GH_REPO" \
+            --title "FreeWave ${TAG_NAME} — Универсальная Self-Hosted экосистема" \
+            --notes-file /tmp/release_notes.md \
+            --latest \
+            || gh release upload "$TAG_NAME" dist_artifacts/* --repo "$GH_REPO" --clobber

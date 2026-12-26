@@ -1,0 +1,21 @@
+# Example Caddy v2 config for FreeWave Native App API (automatic Let's Encrypt HTTPS)
+# Replace music.example.com with your real domain pointing to this server (A/AAAA DNS record).
+#
+# Install Caddy on Ubuntu/Debian:
+#   sudo apt install -y caddy
+#   sudo cp deploy/Caddyfile.example /etc/caddy/Caddyfile
+#   sudo nano /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+
+music.example.com {
+    encode zstd gzip
+
+    # Large audio streaming & HTTP Range requests work best with unbuffered streaming
+    reverse_proxy 127.0.0.1:8098 {
+        flush_interval -1
+        transport http {
+            read_timeout 120s
+            write_timeout 120s
+        }
+    }
+}

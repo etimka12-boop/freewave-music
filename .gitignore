@@ -1,0 +1,51 @@
+# Secrets & local config
+.env
+.env.*
+!.env.example
+wallets.txt
+
+# Runtime data, SQLite DB & backups
+/data/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+/tmp/
+/backups/
+
+# Python virtualenvs & build artifacts
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+/dist/
+/build/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+
+# Editor / OS / local backup files
+*.bak
+*.bak*
+*.orig
+*.swp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Universal clients build artifacts & local secrets
+clients/windows/target/
+clients/windows/*.exe
+clients/android/.gradle/
+clients/android/build/
+clients/android/app/build/
+clients/android/local.properties
+clients/ios/*.xcodeproj/
+clients/ios/build*/
+clients/ios/artifacts/
+*.ipa
+*.apk

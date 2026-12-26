@@ -1,0 +1,3 @@
+-keep class com.freewave.music.data.** { *; }
+-keepclassmembers class com.freewave.music.data.** { *; }
+-dontwarn kotlinx.serialization.**

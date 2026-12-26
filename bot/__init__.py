@@ -1,0 +1,1 @@
+"""FreeWave Telegram Bot package."""

@@ -1,0 +1,34 @@
+# Example systemd unit for FreeWave Server (Telegram Bot + Native App HTTP API)
+# Replace YOUR_USER and /opt/freewave with your actual Linux username & installation path.
+#
+# Install:
+#   sudo cp deploy/freewave.service.example /etc/systemd/system/freewave.service
+#   sudo nano /etc/systemd/system/freewave.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now freewave.service
+#   sudo journalctl -u freewave.service -f
+
+[Unit]
+Description=FreeWave Self-Hosted Music Server (Telegram Bot & App API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_USER
+WorkingDirectory=/opt/freewave
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/opt/freewave/.venv/bin/python /opt/freewave/run.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+MemoryMax=768M
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
