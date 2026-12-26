@@ -601,8 +601,8 @@ impl ApiClient {
     ) -> Result<(Vec<u8>, String), String> {
         // Offline fast path first
         let key = track.unique_key();
-        if let local = self.storage.find_local_audio(&key) {
-            if let bytes = std::fs::read(&local) {
+        if let Some(local) = self.storage.find_local_audio(&key) {
+            if let Ok(bytes) = std::fs::read(&local) {
                 if bytes.len() > 2048 {
                     let ext = local
                         .extension()

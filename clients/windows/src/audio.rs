@@ -459,7 +459,8 @@ impl AudioEngine {
                 self.play(track, None, None);
                 return true;
             }
-            if !insert_track_next(&mut g.queue, g.current_index, track) {
+            let cur_idx = g.current_index;
+            if !insert_track_next(&mut g.queue, cur_idx, track) {
                 return false;
             }
             let cur = g.current_index.min(g.queue.len() - 1);
