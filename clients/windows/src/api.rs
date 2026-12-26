@@ -591,10 +591,18 @@ impl ApiClient {
     }
 
     pub async fn fetch_audio_bytes(&self, track: &Track) -> Result<(Vec<u8>, String), String> {
+        self.fetch_audio_bytes_opts(track, false).await
+    }
+
+    pub async fn fetch_audio_bytes_opts(
+        &self,
+        track: &Track,
+        force_retry: bool,
+    ) -> Result<(Vec<u8>, String), String> {
         // Offline fast path first
         let key = track.unique_key();
-        if let Some(local) = self.storage.find_local_audio(&key) {
-            if let Ok(bytes) = std::fs::read(&local) {
+        if let local = self.storage.find_local_audio(&key) {
+            if let bytes = std::fs::read(&local) {
                 if bytes.len() > 2048 {
                     let ext = local
                         .extension()
@@ -612,7 +620,16 @@ impl ApiClient {
 
         let mut last_err = "Не удалось загрузить трек".to_string();
         for attempt in 0..2 {
-            let mut req = self.http.get(&url).timeout(Duration::from_secs(75));
+            let req_url = if force_retry || attempt > 0 {
+                if url.contains('?') {
+                    format!("{url}&retry=1")
+                } else {
+                    format!("{url}?retry=1")
+                }
+            } else {
+                url.clone()
+            };
+            let mut req = self.http.get(&req_url).timeout(Duration::from_secs(75));
             if !token.is_empty() {
                 req = req.bearer_auth(&token);
             }

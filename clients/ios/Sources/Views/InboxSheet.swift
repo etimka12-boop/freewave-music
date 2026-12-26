@@ -15,6 +15,7 @@ struct InboxSheet: View {
         NavigationStack {
             ZStack {
                 AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.35)
+                    .equatable()
 
                 if isLoading && items.isEmpty {
                     ProgressView().tint(.white)
@@ -108,7 +109,7 @@ struct InboxSheet: View {
                 Spacer()
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if let t = item.track {
                     Button {
                         playerManager.play(track: t, in: [t])
@@ -119,6 +120,18 @@ struct InboxSheet: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(HMColors.brandGradient, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        playerManager.playNext(t)
+                    } label: {
+                        Label("Далее", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -161,6 +174,15 @@ struct InboxSheet: View {
         }
         .padding(14)
         .liquidGlass(cornerRadius: 18)
+        .contextMenu {
+            if let t = item.track {
+                Button {
+                    playerManager.playNext(t)
+                } label: {
+                    Label("Играть далее", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+            }
+        }
     }
 
     private func loadInbox() async {

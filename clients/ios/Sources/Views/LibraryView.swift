@@ -24,6 +24,7 @@ struct LibraryView: View {
         NavigationStack {
             ZStack {
                 AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.30)
+                    .equatable()
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
@@ -100,7 +101,7 @@ struct LibraryView: View {
     private var favoritesHeroCard: some View {
         let favPl = favoritesPlaylist
         let isDownloadingFavs = offlineManager.batchTitle == favPl.title
-        let offlineFavCount = offlineManager.offlineTracks(for: favPl, isFavorites: true).count
+        let offlineFavCount = offlineManager.offlineFavoritesCount
         let subtitleText: String = if !apiClient.isConnected && !apiClient.isPreviewMode {
             offlineFavCount > 0 ? "\(offlineFavCount) треков офлайн" : "\(favPl.totalCount) треков • Офлайн"
         } else if offlineFavCount > 0 {
@@ -273,10 +274,11 @@ struct LibraryView: View {
 
                     LazyVStack(spacing: 2) {
                         ForEach(offlineManager.downloadedTracks) { track in
+                            let isCur = playerManager.currentTrack?.uniqueKey == track.uniqueKey
                             TrackRowView(
                                 track: track,
-                                isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
-                                isPlaying: playerManager.isPlaying,
+                                isCurrent: isCur,
+                                isPlaying: isCur && playerManager.isPlaying,
                                 isLiked: playerManager.isLiked(track),
                                 isDownloaded: true,
                                 onTap: {
@@ -284,8 +286,12 @@ struct LibraryView: View {
                                 },
                                 onToggleLike: {
                                     playerManager.toggleLike(track)
+                                },
+                                onPlayNext: {
+                                    playerManager.playNext(track)
                                 }
                             )
+                            .equatable()
                         }
                     }
                     .padding(12)
@@ -345,7 +351,7 @@ struct StackedPlaylistCard: View {
                                 .foregroundStyle(.white.opacity(0.9))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: Capsule())
+                                .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.76), in: Capsule())
                         }
                         Spacer()
                         Text(playlist.title)
@@ -422,6 +428,7 @@ struct PlaylistDetailView: View {
     var body: some View {
         ZStack {
             AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.34)
+                .equatable()
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 18) {
@@ -623,10 +630,11 @@ struct PlaylistDetailView: View {
                             ForEach(tracks) { track in
                                 let isSaved = offlineManager.isDownloaded(track.uniqueKey)
                                 let unavailableOffline = isOfflineView && !isSaved
+                                let isCur = playerManager.currentTrack?.uniqueKey == track.uniqueKey
                                 TrackRowView(
                                     track: track,
-                                    isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
-                                    isPlaying: playerManager.isPlaying,
+                                    isCurrent: isCur,
+                                    isPlaying: isCur && playerManager.isPlaying,
                                     isLiked: playerManager.isLiked(track),
                                     isDownloaded: isSaved,
                                     isDownloading: offlineManager.isDownloading(track.uniqueKey),
@@ -640,6 +648,9 @@ struct PlaylistDetailView: View {
                                     },
                                     onToggleLike: {
                                         playerManager.toggleLike(track)
+                                    },
+                                    onPlayNext: unavailableOffline ? nil : {
+                                        playerManager.playNext(track)
                                     },
                                     onDownload: isOfflineView ? nil : {
                                         Task { await offlineManager.download(track: track, apiClient: apiClient) }

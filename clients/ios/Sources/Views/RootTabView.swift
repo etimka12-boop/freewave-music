@@ -5,6 +5,7 @@ struct RootTabView: View {
     @EnvironmentObject private var playerManager: AudioPlayerManager
 
     @State private var selectedTab: Int = 0
+    @State private var visitedTabs: Set<Int> = [0]
     @State private var showNowPlaying: Bool = false
     @State private var showSettings: Bool = false
 
@@ -31,19 +32,26 @@ struct RootTabView: View {
                 .accessibilityHidden(selectedTab != 0)
                 .zIndex(selectedTab == 0 ? 1 : 0)
 
-                LibraryView()
-                    .opacity(selectedTab == 1 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 1)
-                    .accessibilityHidden(selectedTab != 1)
-                    .zIndex(selectedTab == 1 ? 1 : 0)
+                if visitedTabs.contains(1) {
+                    LibraryView()
+                        .opacity(selectedTab == 1 ? 1 : 0)
+                        .allowsHitTesting(selectedTab == 1)
+                        .accessibilityHidden(selectedTab != 1)
+                        .zIndex(selectedTab == 1 ? 1 : 0)
+                }
 
-                SearchView()
-                    .opacity(selectedTab == 2 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 2)
-                    .accessibilityHidden(selectedTab != 2)
-                    .zIndex(selectedTab == 2 ? 1 : 0)
+                if visitedTabs.contains(2) {
+                    SearchView()
+                        .opacity(selectedTab == 2 ? 1 : 0)
+                        .allowsHitTesting(selectedTab == 2)
+                        .accessibilityHidden(selectedTab != 2)
+                        .zIndex(selectedTab == 2 ? 1 : 0)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: selectedTab) { _, tab in
+                visitedTabs.insert(tab)
+            }
 
             VStack(spacing: 10) {
                 if let track = playerManager.currentTrack {
@@ -128,11 +136,14 @@ struct FloatingGlassDock: View {
             }
         }
         .padding(5)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .shadow(color: .black.opacity(0.38), radius: 14, y: 6)
+        )
         .overlay(
             Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.9)
         )
-        .shadow(color: .black.opacity(0.50), radius: 20, y: 8)
     }
 }
 
@@ -143,14 +154,12 @@ private struct MiniPlayerProgressBar: View {
         let ratio = progressStore.duration > 0
             ? min(1, max(0, progressStore.currentTime / progressStore.duration))
             : 0
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Color.white.opacity(0.08))
-                Rectangle()
-                    .fill(HMColors.brandGradient)
-                    .frame(width: max(0, geo.size.width * ratio))
-                    .animation(.linear(duration: 0.15), value: ratio)
-            }
+        ZStack(alignment: .leading) {
+            Rectangle().fill(Color.white.opacity(0.08))
+            Rectangle()
+                .fill(HMColors.brandGradient)
+                .scaleEffect(x: max(0.0001, ratio), y: 1, anchor: .leading)
+                .animation(.linear(duration: 0.25), value: ratio)
         }
         .frame(height: 2.5)
     }
@@ -250,12 +259,15 @@ struct MiniPlayerCapsule: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .shadow(color: .black.opacity(0.36), radius: 12, y: 5)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
         )
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }

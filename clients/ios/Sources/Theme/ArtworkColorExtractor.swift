@@ -5,11 +5,20 @@ struct ArtworkPalette: Equatable {
     let primary: Color
     let secondary: Color
     let accent: Color
+    let cacheKey: String
+
+    init(primary: Color, secondary: Color, accent: Color, cacheKey: String = "custom") {
+        self.primary = primary
+        self.secondary = secondary
+        self.accent = accent
+        self.cacheKey = cacheKey
+    }
 
     static let fallback = ArtworkPalette(
         primary: Color(red: 1.00, green: 0.42, blue: 0.21),
         secondary: Color(red: 0.58, green: 0.35, blue: 1.00),
-        accent: Color(red: 1.00, green: 0.58, blue: 0.26)
+        accent: Color(red: 1.00, green: 0.58, blue: 0.26),
+        cacheKey: "fallback"
     )
 }
 
@@ -71,10 +80,17 @@ enum ArtworkColorExtractor {
             )
         }
 
+        let q: ((r: Double, g: Double, b: Double, score: Double)) -> String = { c in
+            let r = Int((c.r * 255).rounded())
+            let g = Int((c.g * 255).rounded())
+            let b = Int((c.b * 255).rounded())
+            return "\(r),\(g),\(b)"
+        }
         return ArtworkPalette(
             primary: boosted(p, minBright: 0.72),
             secondary: boosted(s, minBright: 0.58),
-            accent: boosted(a, minBright: 0.80)
+            accent: boosted(a, minBright: 0.80),
+            cacheKey: "\(q(p))|\(q(s))|\(q(a))"
         )
     }
 }

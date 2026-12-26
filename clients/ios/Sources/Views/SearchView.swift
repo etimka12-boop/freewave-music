@@ -8,6 +8,7 @@ struct SearchView: View {
     @State private var queryText: String = ""
     @State private var result: SearchPayload?
     @State private var isSearching: Bool = false
+    @State private var shareTarget: ShareTarget?
 
     private let quickQueries = ["NLE Choppa", "Kizaru", "Three 6 Mafia", "Polo G", "Miyagi"]
 
@@ -15,6 +16,7 @@ struct SearchView: View {
         NavigationStack {
             ZStack {
                 AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.30)
+                    .equatable()
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
@@ -88,6 +90,9 @@ struct SearchView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(item: $shareTarget) { tgt in
+                ShareSheet(target: tgt)
+            }
             .task(id: queryText) {
                 let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty {
@@ -146,10 +151,11 @@ struct SearchView: View {
 
             LazyVStack(spacing: 2) {
                 ForEach(tracks) { track in
+                    let isCur = playerManager.currentTrack?.uniqueKey == track.uniqueKey
                     TrackRowView(
                         track: track,
-                        isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
-                        isPlaying: playerManager.isPlaying,
+                        isCurrent: isCur,
+                        isPlaying: isCur && playerManager.isPlaying,
                         isLiked: playerManager.isLiked(track),
                         isDownloaded: offlineManager.isDownloaded(track.uniqueKey),
                         isDownloading: offlineManager.isDownloading(track.uniqueKey),
@@ -159,10 +165,17 @@ struct SearchView: View {
                         onToggleLike: {
                             playerManager.toggleLike(track)
                         },
+                        onPlayNext: {
+                            playerManager.playNext(track)
+                        },
                         onDownload: {
                             Task { await offlineManager.download(track: track, apiClient: apiClient) }
-                        }
+                        },
+                        onShare: (apiClient.isConnected || apiClient.isPreviewMode) ? {
+                            shareTarget = .track(track)
+                        } : nil
                     )
+                    .equatable()
                 }
             }
             .padding(12)
@@ -194,12 +207,14 @@ struct ArtistDetailView: View {
     @State private var isLoading: Bool = false
     @State private var loadError: String? = nil
     @State private var reloadToken: Int = 0
+    @State private var shareTarget: ShareTarget?
 
     private var shownArtist: ArtistItem { resolvedArtist ?? artist }
 
     var body: some View {
         ZStack {
             AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.40)
+                .equatable()
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 18) {
@@ -222,14 +237,19 @@ struct ArtistDetailView: View {
                             TrackArtworkView(
                                 pathOrName: shownArtist.pictureProxyPath,
                                 cornerRadius: 90,
-                                isCircular: true
+                                isCircular: true,
+                                maxPixelSize: 480
                             )
                             .frame(width: 164, height: 164)
                             .overlay(
                                 Circle()
                                     .stroke(HMColors.brandGradient, lineWidth: 2.5)
                             )
-                            .shadow(color: HMColors.brandCoral.opacity(0.32), radius: 22, y: 10)
+                            .background(
+                                Circle()
+                                    .fill(Color.black.opacity(0.45))
+                                    .shadow(color: HMColors.brandCoral.opacity(0.28), radius: 18, y: 8)
+                            )
 
                             VStack(spacing: 4) {
                                 Text(shownArtist.name)
@@ -310,10 +330,11 @@ struct ArtistDetailView: View {
                     } else {
                         LazyVStack(spacing: 2) {
                             ForEach(tracks) { track in
+                                let isCur = playerManager.currentTrack?.uniqueKey == track.uniqueKey
                                 TrackRowView(
                                     track: track,
-                                    isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
-                                    isPlaying: playerManager.isPlaying,
+                                    isCurrent: isCur,
+                                    isPlaying: isCur && playerManager.isPlaying,
                                     isLiked: playerManager.isLiked(track),
                                     isDownloaded: offlineManager.isDownloaded(track.uniqueKey),
                                     isDownloading: offlineManager.isDownloading(track.uniqueKey),
@@ -323,10 +344,17 @@ struct ArtistDetailView: View {
                                     onToggleLike: {
                                         playerManager.toggleLike(track)
                                     },
+                                    onPlayNext: {
+                                        playerManager.playNext(track)
+                                    },
                                     onDownload: {
                                         Task { await offlineManager.download(track: track, apiClient: apiClient) }
-                                    }
+                                    },
+                                    onShare: (apiClient.isConnected || apiClient.isPreviewMode) ? {
+                                        shareTarget = .track(track)
+                                    } : nil
                                 )
+                                .equatable()
                             }
                         }
                         .padding(12)
@@ -338,6 +366,9 @@ struct ArtistDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $shareTarget) { tgt in
+            ShareSheet(target: tgt)
+        }
         .task(id: "\(artist.artistId)|\(artist.name)|\(reloadToken)") {
             isLoading = true
             loadError = nil

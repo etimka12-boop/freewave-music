@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 struct OfflinePlaylistRecord: Codable, Identifiable, Equatable {
     let id: Int
@@ -19,12 +20,155 @@ struct OfflinePlaylistRecord: Codable, Identifiable, Equatable {
     }
 }
 
+private struct PendingDownloadItem: Codable, Equatable {
+    let track: Track
+    var streamURL: String
+    let coverURL: String?
+    var attempts: Int
+    let isManual: Bool
+}
+
+private struct OfflineBatchMeta: Codable, Equatable {
+    let title: String
+    let playlistId: Int?
+    let total: Int
+    var completed: Int
+    var succeeded: Int
+}
+
+private final class BackgroundDownloadBridge: NSObject, URLSessionDownloadDelegate {
+    let sessionIdentifier: String
+    private let audioDir: URL
+    private weak var manager: OfflineManager?
+    private let lock = NSLock()
+    private var movedFiles: [Int: String] = [:]
+    private var statusErrors: [Int: Int] = [:]
+    private var systemCompletionHandler: (() -> Void)?
+
+    lazy var session: URLSession = {
+        let cfg = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
+        cfg.isDiscretionary = false
+        cfg.sessionSendsLaunchEvents = true
+        cfg.waitsForConnectivity = true
+        cfg.allowsCellularAccess = true
+        cfg.timeoutIntervalForRequest = 65
+        cfg.timeoutIntervalForResource = 300
+        cfg.httpMaximumConnectionsPerHost = 3
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    init(audioDir: URL, sessionIdentifier: String, manager: OfflineManager) {
+        self.audioDir = audioDir
+        self.sessionIdentifier = sessionIdentifier
+        self.manager = manager
+        super.init()
+    }
+
+    func storeSystemCompletionHandler(_ handler: @escaping () -> Void) {
+        lock.lock()
+        systemCompletionHandler = handler
+        lock.unlock()
+    }
+
+    private func detectExt(fileURL: URL, mimeType: String) -> String {
+        let lowMime = mimeType.lowercased()
+        if lowMime.contains("mp4") || lowMime.contains("m4a") || lowMime.contains("aac") {
+            return "m4a"
+        }
+        if let fh = try? FileHandle(forReadingFrom: fileURL) {
+            let head = (try? fh.read(upToCount: 12)) ?? Data()
+            try? fh.close()
+            if head.count >= 8, String(data: head[4..<8], encoding: .ascii) == "ftyp" {
+                return "m4a"
+            }
+        }
+        return "mp3"
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        let key = downloadTask.taskDescription ?? ""
+        let tid = downloadTask.taskIdentifier
+        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode >= 400 {
+            lock.lock()
+            statusErrors[tid] = http.statusCode
+            lock.unlock()
+            try? FileManager.default.removeItem(at: location)
+            return
+        }
+        let sz = (try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard !key.isEmpty, sz > 4096 else {
+            lock.lock()
+            statusErrors[tid] = -1
+            lock.unlock()
+            try? FileManager.default.removeItem(at: location)
+            return
+        }
+
+        let mime = (downloadTask.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let ext = detectExt(fileURL: location, mimeType: mime)
+        let dest = audioDir.appendingPathComponent("\(key).\(ext)")
+        do {
+            for oldExt in ["mp3", "m4a"] where oldExt != ext {
+                try? FileManager.default.removeItem(at: audioDir.appendingPathComponent("\(key).\(oldExt)"))
+            }
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: location, to: dest)
+            lock.lock()
+            movedFiles[tid] = ext
+            lock.unlock()
+        } catch {
+            lock.lock()
+            statusErrors[tid] = -2
+            lock.unlock()
+            try? FileManager.default.removeItem(at: location)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let tid = task.taskIdentifier
+        let key = task.taskDescription ?? ""
+        lock.lock()
+        let movedExt = movedFiles.removeValue(forKey: tid)
+        let statusErr = statusErrors.removeValue(forKey: tid)
+        lock.unlock()
+
+        Task { @MainActor [weak manager] in
+            manager?.handleBackgroundTaskCompletion(
+                taskIdentifier: tid,
+                key: key,
+                movedExt: movedExt,
+                statusError: statusErr,
+                error: error
+            )
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        lock.lock()
+        let handler = systemCompletionHandler
+        systemCompletionHandler = nil
+        lock.unlock()
+        if let handler {
+            DispatchQueue.main.async {
+                handler()
+            }
+        }
+    }
+}
+
 @MainActor
 final class OfflineManager: ObservableObject {
+    static let shared = OfflineManager()
+
     @Published private(set) var downloadedTracks: [Track] = []
     @Published private(set) var offlinePlaylists: [OfflinePlaylistRecord] = []
     @Published private(set) var activeDownloads: Set<String> = []
     @Published private(set) var totalBytes: Int64 = 0
+    @Published private(set) var offlineFavoritesCount: Int = 0
 
     // Batch download progress
     @Published private(set) var batchTitle: String?
@@ -45,14 +189,30 @@ final class OfflineManager: ObservableObject {
     var isBatchDownloading: Bool { batchTitle != nil }
 
     private static let qualityModeKey = "hm.offline.qualityMode"
-    private var batchTask: Task<Void, Never>?
+    private static let maxConcurrentDownloads = 3
+
+    private var batchResolveTask: Task<Void, Never>?
+    private var batchOnComplete: ((Int) -> Void)?
     private var downloadedKeys: Set<String> = []
+    private var pendingKeys: Set<String> = []
+    private let persistQueue = DispatchQueue(label: "com.freewave.music.offline.persist", qos: .utility)
+
+    private var pendingQueue: [PendingDownloadItem] = []
+    private var inFlightKeys: [String: Int] = [:] // uniqueKey -> URLSessionTask.taskIdentifier
+    private var singleWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
+    private var batchMeta: OfflineBatchMeta?
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var hasInitializedSession = false
 
     private let baseDir: URL
     private let audioDir: URL
     private let coverDir: URL
     private let manifestURL: URL
     private let playlistsURL: URL
+    private let pendingQueueURL: URL
+    private let batchMetaURL: URL
+    private var bgBridge: BackgroundDownloadBridge?
+
     private static var staticCoverDir: URL?
     private static var knownCoverKeys: Set<String> = []
     private static var missingCoverKeys: Set<String> = []
@@ -82,12 +242,56 @@ final class OfflineManager: ObservableObject {
         Self.staticCoverDir = coverDir
         self.manifestURL = baseDir.appendingPathComponent("manifest.json")
         self.playlistsURL = baseDir.appendingPathComponent("playlists.json")
+        self.pendingQueueURL = baseDir.appendingPathComponent("pending_queue.json")
+        self.batchMetaURL = baseDir.appendingPathComponent("batch_meta.json")
 
         try? FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: coverDir, withIntermediateDirectories: true)
         excludeBaseFromBackup()
         loadManifest()
         loadPlaylists()
+        loadPendingState()
+        ensureBackgroundSessionAttached()
+    }
+
+    private func ensureBackgroundSessionAttached() {
+        guard !hasInitializedSession else { return }
+        hasInitializedSession = true
+        let bid = "\(Bundle.main.bundleIdentifier ?? "com.freewave.music").offline.bg"
+        let bridge = BackgroundDownloadBridge(audioDir: audioDir, sessionIdentifier: bid, manager: self)
+        self.bgBridge = bridge
+        let session = bridge.session
+        session.getAllTasks { [weak self] tasks in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                var activeMap: [String: Int] = [:]
+                for t in tasks where t.state == .running || t.state == .suspended {
+                    if let key = t.taskDescription, !key.isEmpty {
+                        activeMap[key] = t.taskIdentifier
+                    }
+                }
+                for (k, tid) in activeMap where self.inFlightKeys[k] == nil {
+                    self.inFlightKeys[k] = tid
+                    self.activeDownloads.insert(k)
+                }
+                self.pumpQueue()
+            }
+        }
+    }
+
+    func handleBackgroundSessionEvents(identifier: String, completionHandler: @escaping () -> Void) {
+        ensureBackgroundSessionAttached()
+        guard let bridge = bgBridge, bridge.sessionIdentifier == identifier else {
+            completionHandler()
+            return
+        }
+        bridge.storeSystemCompletionHandler(completionHandler)
+        _ = bridge.session
+    }
+
+    func resumePendingIfNeeded() {
+        ensureBackgroundSessionAttached()
+        pumpQueue()
     }
 
     func isDownloaded(_ fp: String) -> Bool {
@@ -95,7 +299,7 @@ final class OfflineManager: ObservableObject {
     }
 
     func isDownloading(_ fp: String) -> Bool {
-        activeDownloads.contains(fp)
+        activeDownloads.contains(fp) || pendingKeys.contains(fp)
     }
 
     func downloadedCount(in tracks: [Track]) -> Int {
@@ -138,6 +342,27 @@ final class OfflineManager: ObservableObject {
 
     private func syncDownloadedKeys() {
         downloadedKeys = Set(downloadedTracks.map(\.uniqueKey))
+        updateOfflineFavoritesCount()
+    }
+
+    private func syncPendingKeys() {
+        pendingKeys = Set(pendingQueue.map { $0.track.uniqueKey })
+    }
+
+    private func updateOfflineFavoritesCount() {
+        let rec = offlinePlaylists.first(where: { $0.source == "favorites" })
+        var keys = Set<String>()
+        if let rec {
+            for k in rec.trackKeys where downloadedKeys.contains(k) {
+                keys.insert(k)
+            }
+        }
+        for t in downloadedTracks where t.liked {
+            keys.insert(t.uniqueKey)
+        }
+        if offlineFavoritesCount != keys.count {
+            offlineFavoritesCount = keys.count
+        }
     }
 
     func localAudioURL(for fp: String) -> URL? {
@@ -178,62 +403,59 @@ final class OfflineManager: ObservableObject {
         }
     }
 
+    private func urlWithRetryFlag(_ rawURL: String) -> String {
+        guard var comps = URLComponents(string: rawURL) else { return rawURL }
+        var qi = comps.queryItems ?? []
+        if !qi.contains(where: { $0.name == "retry" }) {
+            qi.append(URLQueryItem(name: "retry", value: "1"))
+            comps.queryItems = qi
+        }
+        return comps.url?.absoluteString ?? rawURL
+    }
+
     @discardableResult
     func download(track: Track, apiClient: APIClient) async -> Bool {
         let key = track.uniqueKey
-        guard !key.isEmpty, !activeDownloads.contains(key) else { return isDownloaded(key) }
+        guard !key.isEmpty else { return false }
         if isDownloaded(key) { return true }
 
         if apiClient.isPreviewMode {
+            activeDownloads.insert(key)
+            defer { activeDownloads.remove(key) }
+            try? await Task.sleep(nanoseconds: 80_000_000)
             if !downloadedTracks.contains(where: { $0.uniqueKey == key }) {
                 downloadedTracks.insert(track, at: 0)
                 syncDownloadedKeys()
             }
             return true
         }
-        guard let streamURL = apiClient.authenticatedURL(for: track.streamPath) else { return false }
 
-        activeDownloads.insert(key)
-        defer { activeDownloads.remove(key) }
+        guard let rawStreamURL = apiClient.authenticatedURL(for: track.streamPath) else { return false }
+        let retryStreamStr = urlWithRetryFlag(rawStreamURL.absoluteString)
+        let coverStr = apiClient.authenticatedURL(for: track.coverProxyPath)?.absoluteString
 
-        do {
-            let (tmpURL, resp) = try await URLSession.shared.download(from: streamURL)
-            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-                try? FileManager.default.removeItem(at: tmpURL)
-                return false
-            }
-            let mime = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-            let ext = mime.contains("mp4") || mime.contains("m4a") ? "m4a" : "mp3"
-            let dest = audioDir.appendingPathComponent("\(key).\(ext)")
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: tmpURL, to: dest)
-
-            let targetBR = qualityMode.targetBitRate
-            if targetBR > 0 {
-                let m4aDest = audioDir.appendingPathComponent("\(key).m4a")
-                _ = await AudioTranscoder.transcodeToAACIfBeneficial(
-                    sourceURL: dest,
-                    destM4AURL: m4aDest,
-                    targetBitRate: targetBR
-                )
-            }
-
-            if let covURL = apiClient.authenticatedURL(for: track.coverProxyPath) {
-                if let (covData, _) = try? await URLSession.shared.data(from: covURL), covData.count > 256 {
-                    try? covData.write(to: coverDir.appendingPathComponent("\(key).jpg"))
-                    Self.markLocalCoverSaved(key)
+        return await withCheckedContinuation { cont in
+            singleWaiters[key, default: []].append(cont)
+            if let existingIdx = pendingQueue.firstIndex(where: { $0.track.uniqueKey == key }) {
+                if !pendingQueue[existingIdx].isManual {
+                    var item = pendingQueue.remove(at: existingIdx)
+                    item.streamURL = retryStreamStr
+                    pendingQueue.insert(item, at: 0)
+                    savePendingState()
                 }
+            } else {
+                let item = PendingDownloadItem(
+                    track: track,
+                    streamURL: retryStreamStr,
+                    coverURL: coverStr,
+                    attempts: 0,
+                    isManual: true
+                )
+                pendingQueue.insert(item, at: 0)
+                savePendingState()
             }
-
-            if !downloadedTracks.contains(where: { $0.uniqueKey == key }) {
-                downloadedTracks.insert(track, at: 0)
-                syncDownloadedKeys()
-            }
-            saveManifest()
-            recalcSize()
-            return true
-        } catch {
-            return false
+            activeDownloads.insert(key)
+            pumpQueue()
         }
     }
 
@@ -250,14 +472,9 @@ final class OfflineManager: ObservableObject {
         batchCompleted = 0
         batchTotal = max(1, preloadedTracks?.count ?? playlist.totalCount)
         batchCurrentTrackName = "Получаю список треков..."
+        batchOnComplete = onComplete
 
-        batchTask = Task {
-            defer {
-                self.batchTitle = nil
-                self.batchPlaylistId = nil
-                self.batchCurrentTrackName = ""
-            }
-
+        batchResolveTask = Task {
             var resolvedPlaylist = playlist
             var allTracks: [Track] = []
 
@@ -279,9 +496,12 @@ final class OfflineManager: ObservableObject {
                 }
             }
 
-            guard !Task.isCancelled, !allTracks.isEmpty else { return }
+            guard !Task.isCancelled else { return }
+            guard !allTracks.isEmpty else {
+                self.finishBatchIfIdle(cancelled: true)
+                return
+            }
 
-            self.batchTotal = allTracks.count
             let rec = OfflinePlaylistRecord(
                 id: resolvedPlaylist.id,
                 title: resolvedPlaylist.title,
@@ -292,35 +512,279 @@ final class OfflineManager: ObservableObject {
             )
             upsertOfflinePlaylist(rec)
 
-            var doneCount = 0
-            for track in allTracks {
-                if Task.isCancelled { break }
-                self.batchCurrentTrackName = "\(track.artist) — \(track.title)"
-                if isDownloaded(track.uniqueKey) {
+            if apiClient.isPreviewMode {
+                self.batchTotal = allTracks.count
+                var doneCount = 0
+                for track in allTracks {
+                    if Task.isCancelled { break }
+                    self.batchCurrentTrackName = "\(track.artist) — \(track.title)"
+                    if !isDownloaded(track.uniqueKey) {
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        _ = await download(track: track, apiClient: apiClient)
+                    }
                     doneCount += 1
                     self.batchCompleted = doneCount
-                    continue
                 }
-                if apiClient.isPreviewMode {
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                }
-                _ = await download(track: track, apiClient: apiClient)
-                doneCount += 1
-                self.batchCompleted = doneCount
+                let cb = self.batchOnComplete
+                self.finishBatchIfIdle(cancelled: Task.isCancelled)
+                if !Task.isCancelled { cb?(doneCount) }
+                return
             }
 
-            if !Task.isCancelled {
-                onComplete?(doneCount)
+            let alreadyDone = allTracks.filter { isDownloaded($0.uniqueKey) }.count
+            self.batchTotal = allTracks.count
+            self.batchCompleted = alreadyDone
+            let meta = OfflineBatchMeta(
+                title: resolvedPlaylist.title,
+                playlistId: resolvedPlaylist.id,
+                total: allTracks.count,
+                completed: alreadyDone,
+                succeeded: alreadyDone
+            )
+            self.batchMeta = meta
+
+            var existingKeys = Set(self.pendingQueue.map { $0.track.uniqueKey })
+            for track in allTracks {
+                let k = track.uniqueKey
+                if k.isEmpty || isDownloaded(k) || existingKeys.contains(k) { continue }
+                guard let rawStreamURL = apiClient.authenticatedURL(for: track.streamPath) else { continue }
+                let coverStr = apiClient.authenticatedURL(for: track.coverProxyPath)?.absoluteString
+                self.pendingQueue.append(
+                    PendingDownloadItem(
+                        track: track,
+                        streamURL: rawStreamURL.absoluteString,
+                        coverURL: coverStr,
+                        attempts: 0,
+                        isManual: false
+                    )
+                )
+                existingKeys.insert(k)
+            }
+            self.savePendingState()
+            if self.pendingQueue.isEmpty && self.inFlightKeys.isEmpty {
+                let cb = self.batchOnComplete
+                self.finishBatchIfIdle(cancelled: false)
+                cb?(alreadyDone)
+            } else {
+                self.pumpQueue()
             }
         }
     }
 
     func cancelBatch() {
-        batchTask?.cancel()
-        batchTask = nil
+        batchResolveTask?.cancel()
+        batchResolveTask = nil
+        let batchKeys = Set(pendingQueue.filter { !$0.isManual }.map { $0.track.uniqueKey })
+        pendingQueue.removeAll { !$0.isManual }
+        let cancelTids = batchKeys.compactMap { inFlightKeys[$0] }
+        for k in batchKeys where singleWaiters[k] == nil {
+            inFlightKeys.removeValue(forKey: k)
+            activeDownloads.remove(k)
+        }
+        if !cancelTids.isEmpty, let session = bgBridge?.session {
+            session.getAllTasks { tasks in
+                for t in tasks where cancelTids.contains(t.taskIdentifier) {
+                    t.cancel()
+                }
+            }
+        }
+        finishBatchIfIdle(cancelled: true)
+        savePendingState()
+    }
+
+    private func finishBatchIfIdle(cancelled: Bool) {
         batchTitle = nil
         batchPlaylistId = nil
         batchCurrentTrackName = ""
+        batchMeta = nil
+        batchOnComplete = nil
+        savePendingState()
+        if pendingQueue.isEmpty && inFlightKeys.isEmpty {
+            endBackgroundAssertionIfNeeded()
+        }
+    }
+
+    private func beginBackgroundAssertionIfNeeded() {
+        guard bgTaskId == .invalid else { return }
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "FreeWaveOfflineQueue") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundAssertionIfNeeded()
+            }
+        }
+    }
+
+    private func endBackgroundAssertionIfNeeded() {
+        guard bgTaskId != .invalid else { return }
+        let id = bgTaskId
+        bgTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    private func pumpQueue() {
+        ensureBackgroundSessionAttached()
+        guard let session = bgBridge?.session else { return }
+
+        // Prune items already saved on disk
+        var removedAny = false
+        pendingQueue.removeAll { item in
+            let k = item.track.uniqueKey
+            if isDownloaded(k) {
+                removedAny = true
+                resolveSingleWaiters(k, ok: true)
+                return true
+            }
+            return false
+        }
+        if removedAny {
+            savePendingState()
+        }
+
+        if !pendingQueue.isEmpty {
+            beginBackgroundAssertionIfNeeded()
+            if let firstBatch = pendingQueue.first(where: { !$0.isManual }) {
+                batchCurrentTrackName = "\(firstBatch.track.artist) — \(firstBatch.track.title)"
+            }
+        }
+
+        for item in pendingQueue {
+            if inFlightKeys.count >= Self.maxConcurrentDownloads { break }
+            let key = item.track.uniqueKey
+            if inFlightKeys[key] != nil { continue }
+            guard let url = URL(string: item.streamURL) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 65
+            let task = session.downloadTask(with: req)
+            task.taskDescription = key
+            inFlightKeys[key] = task.taskIdentifier
+            activeDownloads.insert(key)
+            task.resume()
+        }
+
+        if pendingQueue.isEmpty && inFlightKeys.isEmpty {
+            if var meta = batchMeta {
+                let done = meta.succeeded
+                let cb = batchOnComplete
+                meta.completed = meta.total
+                finishBatchIfIdle(cancelled: false)
+                cb?(done)
+            } else {
+                endBackgroundAssertionIfNeeded()
+            }
+        }
+    }
+
+    fileprivate func handleBackgroundTaskCompletion(
+        taskIdentifier: Int,
+        key: String,
+        movedExt: String?,
+        statusError: Int?,
+        error: Error?
+    ) {
+        let resolvedKey: String
+        if !key.isEmpty {
+            resolvedKey = key
+        } else {
+            resolvedKey = inFlightKeys.first(where: { $0.value == taskIdentifier })?.key ?? ""
+        }
+        guard !resolvedKey.isEmpty else {
+            pumpQueue()
+            return
+        }
+
+        inFlightKeys.removeValue(forKey: resolvedKey)
+        let queueIdx = pendingQueue.firstIndex(where: { $0.track.uniqueKey == resolvedKey })
+        let itemOpt = queueIdx.map { pendingQueue[$0] }
+
+        if let movedExt {
+            if let idx = queueIdx {
+                pendingQueue.remove(at: idx)
+            }
+            activeDownloads.remove(resolvedKey)
+            if let item = itemOpt {
+                if !downloadedTracks.contains(where: { $0.uniqueKey == resolvedKey }) {
+                    downloadedTracks.insert(item.track, at: 0)
+                    syncDownloadedKeys()
+                }
+                if !item.isManual, var meta = batchMeta {
+                    meta.completed = min(meta.total, meta.completed + 1)
+                    meta.succeeded += 1
+                    batchMeta = meta
+                    batchCompleted = meta.completed
+                }
+                let targetBR = qualityMode.targetBitRate
+                let covURLStr = item.coverURL
+                let destAudio = audioDir.appendingPathComponent("\(resolvedKey).\(movedExt)")
+                let destM4A = audioDir.appendingPathComponent("\(resolvedKey).m4a")
+                let covFile = coverDir.appendingPathComponent("\(resolvedKey).jpg")
+                Task { [weak self] in
+                    if targetBR > 0 {
+                        _ = await AudioTranscoder.transcodeToAACIfBeneficial(
+                            sourceURL: destAudio,
+                            destM4AURL: destM4A,
+                            targetBitRate: targetBR
+                        )
+                    }
+                    if let covURLStr, let covURL = URL(string: covURLStr),
+                       let (covData, _) = try? await URLSession.shared.data(from: covURL),
+                       covData.count > 256 {
+                        try? covData.write(to: covFile)
+                        Self.markLocalCoverSaved(resolvedKey)
+                    }
+                    await MainActor.run {
+                        self?.recalcSize()
+                    }
+                }
+            }
+            saveManifest()
+            savePendingState()
+            recalcSize()
+            resolveSingleWaiters(resolvedKey, ok: true)
+            pumpQueue()
+            return
+        }
+
+        // Handle failure / retry
+        let nsErr = error as NSError?
+        let isCancelled = (nsErr?.domain == NSURLErrorDomain && nsErr?.code == NSURLErrorCancelled)
+        let _ = statusError
+        if !isCancelled, var item = itemOpt, item.attempts < 2 {
+            if let idx = queueIdx {
+                pendingQueue.remove(at: idx)
+            }
+            item.attempts += 1
+            item.streamURL = urlWithRetryFlag(item.streamURL)
+            if item.isManual {
+                pendingQueue.insert(item, at: 0)
+            } else {
+                pendingQueue.append(item)
+            }
+            savePendingState()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                self?.pumpQueue()
+            }
+            return
+        }
+
+        if let idx = queueIdx {
+            pendingQueue.remove(at: idx)
+        }
+        activeDownloads.remove(resolvedKey)
+        if let item = itemOpt, !item.isManual, var meta = batchMeta {
+            meta.completed = min(meta.total, meta.completed + 1)
+            batchMeta = meta
+            batchCompleted = meta.completed
+        }
+        savePendingState()
+        resolveSingleWaiters(resolvedKey, ok: false)
+        pumpQueue()
+    }
+
+    private func resolveSingleWaiters(_ key: String, ok: Bool) {
+        guard let list = singleWaiters.removeValue(forKey: key) else { return }
+        for cont in list {
+            cont.resume(returning: ok)
+        }
     }
 
     func removeOfflinePlaylist(id: Int) {
@@ -342,6 +806,22 @@ final class OfflineManager: ObservableObject {
 
     func clearAll() {
         cancelBatch()
+        pendingQueue.removeAll()
+        let allTids = Array(inFlightKeys.values)
+        inFlightKeys.removeAll()
+        activeDownloads.removeAll()
+        if !allTids.isEmpty, let session = bgBridge?.session {
+            session.getAllTasks { tasks in
+                for t in tasks where allTids.contains(t.taskIdentifier) {
+                    t.cancel()
+                }
+            }
+        }
+        for k in Array(singleWaiters.keys) {
+            resolveSingleWaiters(k, ok: false)
+        }
+        savePendingState()
+
         for t in downloadedTracks {
             for ext in ["mp3", "m4a"] {
                 try? FileManager.default.removeItem(at: audioDir.appendingPathComponent("\(t.uniqueKey).\(ext)"))
@@ -437,8 +917,54 @@ final class OfflineManager: ObservableObject {
     }
 
     private func saveManifest() {
-        if let data = try? JSONEncoder().encode(downloadedTracks) {
-            try? data.write(to: manifestURL, options: .atomic)
+        let snapshot = downloadedTracks
+        let url = manifestURL
+        persistQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    private func loadPendingState() {
+        if let qData = try? Data(contentsOf: pendingQueueURL),
+           let items = try? JSONDecoder().decode([PendingDownloadItem].self, from: qData) {
+            pendingQueue = items.filter { !isDownloaded($0.track.uniqueKey) }
+        } else {
+            pendingQueue = []
+        }
+        syncPendingKeys()
+        if let mData = try? Data(contentsOf: batchMetaURL),
+           let meta = try? JSONDecoder().decode(OfflineBatchMeta.self, from: mData),
+           pendingQueue.contains(where: { !$0.isManual }) {
+            batchMeta = meta
+            batchTitle = meta.title
+            batchPlaylistId = meta.playlistId
+            batchTotal = meta.total
+            batchCompleted = meta.completed
+        } else {
+            batchMeta = nil
+            try? FileManager.default.removeItem(at: batchMetaURL)
+        }
+    }
+
+    private func savePendingState() {
+        syncPendingKeys()
+        let qSnapshot = pendingQueue
+        let mSnapshot = batchMeta
+        let qURL = pendingQueueURL
+        let mURL = batchMetaURL
+        persistQueue.async {
+            if qSnapshot.isEmpty {
+                try? FileManager.default.removeItem(at: qURL)
+            } else if let data = try? JSONEncoder().encode(qSnapshot) {
+                try? data.write(to: qURL, options: .atomic)
+            }
+            if let meta = mSnapshot, let data = try? JSONEncoder().encode(meta) {
+                try? data.write(to: mURL, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: mURL)
+            }
         }
     }
 
@@ -470,11 +996,17 @@ final class OfflineManager: ObservableObject {
         } else {
             offlinePlaylists = items
         }
+        updateOfflineFavoritesCount()
     }
 
     private func savePlaylists() {
-        if let data = try? JSONEncoder().encode(offlinePlaylists) {
-            try? data.write(to: playlistsURL, options: .atomic)
+        updateOfflineFavoritesCount()
+        let snapshot = offlinePlaylists
+        let url = playlistsURL
+        persistQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 

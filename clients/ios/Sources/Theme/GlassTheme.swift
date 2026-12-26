@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -54,7 +55,7 @@ func waveModeSymbol(_ modeId: String) -> String {
 }
 
 /// Animated dark liquid-glass aurora background driven by artwork or wave accent colors.
-struct AuroraMeshBackground: View {
+struct AuroraMeshBackground: View, Equatable {
     let palette: ArtworkPalette
     var intensity: Double = 0.55
 
@@ -101,6 +102,7 @@ struct AuroraMeshBackground: View {
                             .position(x: geo.size.width * 0.35, y: geo.size.height * 0.86)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .drawingGroup(opaque: true)
                     .allowsHitTesting(false)
                 }
                 .ignoresSafeArea()
@@ -114,6 +116,7 @@ struct AuroraMeshBackground: View {
 struct ContinuousSpinView<Content: View>: View {
     let isSpinning: Bool
     let degreesPerSecond: Double
+    let contentKey: String
     var manualAngleRadians: Double = 0
     var isManualDragging: Bool = false
     @ViewBuilder let content: () -> Content
@@ -122,6 +125,7 @@ struct ContinuousSpinView<Content: View>: View {
         _CoreAnimationSpinBridge(
             isSpinning: isSpinning,
             degreesPerSecond: degreesPerSecond,
+            contentKey: contentKey,
             manualAngleRadians: manualAngleRadians,
             isManualDragging: isManualDragging,
             content: content()
@@ -136,6 +140,7 @@ private final class _SpinHostContainer<Content: View>: UIView {
     var currentManualMode = false
     var currentSpeed: Double = 0
     var resumeFromAngle: Double = 0
+    var lastContentKey: String = ""
 
     init(rootView: Content) {
         self.host = UIHostingController(rootView: rootView)
@@ -181,6 +186,7 @@ private final class _SpinHostContainer<Content: View>: UIView {
             anim.duration = 360.0 / speed
             anim.repeatCount = .infinity
             anim.isRemovedOnCompletion = false
+            anim.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             layer.add(anim, forKey: "hmSpin")
             currentSpeed = speed
             isAnimationAdded = true
@@ -246,12 +252,14 @@ private final class _SpinHostContainer<Content: View>: UIView {
 private struct _CoreAnimationSpinBridge<Content: View>: UIViewRepresentable {
     let isSpinning: Bool
     let degreesPerSecond: Double
+    let contentKey: String
     let manualAngleRadians: Double
     let isManualDragging: Bool
     let content: Content
 
     func makeUIView(context: Context) -> _SpinHostContainer<Content> {
         let view = _SpinHostContainer(rootView: content)
+        view.lastContentKey = contentKey
         view.setSpinState(
             spinning: isSpinning,
             manualDragging: isManualDragging,
@@ -262,7 +270,10 @@ private struct _CoreAnimationSpinBridge<Content: View>: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: _SpinHostContainer<Content>, context: Context) {
-        uiView.host.rootView = content
+        if uiView.lastContentKey != contentKey {
+            uiView.host.rootView = content
+            uiView.lastContentKey = contentKey
+        }
         uiView.setSpinState(
             spinning: isSpinning,
             manualDragging: isManualDragging,
@@ -380,6 +391,7 @@ struct WaveVinylOrb: View {
     let fingerprintKey: String
     let accent: Color
     var secondary: Color = HMColors.brandViolet
+    var accentKey: String = ""
     let isPlaying: Bool
     var isLoading: Bool = false
     var isVisible: Bool = true
@@ -408,6 +420,7 @@ struct WaveVinylOrb: View {
             ContinuousSpinView(
                 isSpinning: isPlaying && isVisible,
                 degreesPerSecond: spinSpeed,
+                contentKey: "\(coverPath)|\(fingerprintKey)|\(accentKey)|\(Int(size))",
                 manualAngleRadians: manualAngleRadians,
                 isManualDragging: isManualDragging
             ) {
@@ -466,19 +479,18 @@ struct WaveVinylOrb: View {
                         fingerprintKey: fingerprintKey,
                         cornerRadius: size * 0.285,
                         isCircular: true,
+                        maxPixelSize: 360,
                         onImageLoaded: onImageLoaded
                     )
                     .frame(width: size * 0.57, height: size * 0.57)
                     .overlay(
                         Circle().stroke(Color.white.opacity(0.45), lineWidth: 1.5)
                     )
-                    .shadow(color: .black.opacity(0.5), radius: 8)
                 }
                 .frame(width: size, height: size)
                 .drawingGroup()
             }
             .frame(width: size, height: size)
-            .shadow(color: accent.opacity(0.42), radius: 18, y: 6)
 
             // Lightweight center play medallion (no backdrop blur inside animated vinyl)
             Circle()
@@ -522,7 +534,11 @@ struct VinylSleeveArtwork: View {
     var body: some View {
         ZStack {
             // Sliding & 120 Hz spinning grooved vinyl disc
-            ContinuousSpinView(isSpinning: isPlaying, degreesPerSecond: 51.4) {
+            ContinuousSpinView(
+                isSpinning: isPlaying,
+                degreesPerSecond: 51.4,
+                contentKey: palette.cacheKey
+            ) {
                 ZStack {
                     Circle()
                         .fill(
@@ -580,16 +596,21 @@ struct VinylSleeveArtwork: View {
                 pathOrName: coverPath,
                 fingerprintKey: fingerprintKey,
                 cornerRadius: 26,
+                maxPixelSize: 600,
                 onImageLoaded: onImageLoaded
             )
             .frame(width: 244, height: 244)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(Color.black.opacity(0.5))
+                    .shadow(
+                        color: palette.primary.opacity(isPlaying ? 0.52 : 0.22),
+                        radius: isPlaying ? 26 : 14,
+                        y: 12
+                    )
+            )
             .offset(x: isPlaying ? -22 : 0)
             .scaleEffect(isPlaying ? 1.0 : 0.94)
-            .shadow(
-                color: palette.primary.opacity(isPlaying ? 0.52 : 0.22),
-                radius: isPlaying ? 34 : 16,
-                y: 14
-            )
             .animation(.spring(response: 0.55, dampingFraction: 0.76), value: isPlaying)
         }
         .offset(x: isPlaying ? -14 : 0)
@@ -611,7 +632,7 @@ struct LiveWaveformBars: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
+        TimelineView(.animation(paused: !isPlaying)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 drawBars(ctx: &ctx, size: size, t: t)

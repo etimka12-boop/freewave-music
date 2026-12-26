@@ -26,6 +26,7 @@ final class APIClient: ObservableObject {
     private var consecutiveTransportFailures: Int = 0
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.freewave.music.netmon")
+    private let cachePersistQueue = DispatchQueue(label: "com.freewave.music.cache.persist", qos: .utility)
 
     private static let serverURLKey = "fw_server_url"
     private static let tokenKey = "fw_session_token"
@@ -206,11 +207,14 @@ final class APIClient: ObservableObject {
 
     func saveCachedHome(_ payload: HomePayload) {
         guard !isPreviewMode,
-              let url = Self.cacheFileURL(name: "hm_home_cache.json"),
-              let data = try? JSONEncoder().encode(payload) else {
+              let url = Self.cacheFileURL(name: "hm_home_cache.json") else {
             return
         }
-        try? data.write(to: url, options: .atomic)
+        cachePersistQueue.async {
+            if let data = try? JSONEncoder().encode(payload) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     func loadCachedPlaylists() -> [PlaylistSummary]? {
@@ -224,11 +228,14 @@ final class APIClient: ObservableObject {
 
     func saveCachedPlaylists(_ list: [PlaylistSummary]) {
         guard !isPreviewMode,
-              let url = Self.cacheFileURL(name: "hm_playlists_cache.json"),
-              let data = try? JSONEncoder().encode(list) else {
+              let url = Self.cacheFileURL(name: "hm_playlists_cache.json") else {
             return
         }
-        try? data.write(to: url, options: .atomic)
+        cachePersistQueue.async {
+            if let data = try? JSONEncoder().encode(list) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private static func playlistTracksCacheName(playlistId: Int, isFavorites: Bool) -> String {
@@ -246,11 +253,14 @@ final class APIClient: ObservableObject {
 
     func saveCachedPlaylistTracks(_ tracks: [Track], playlistId: Int, isFavorites: Bool) {
         guard !isPreviewMode,
-              let url = Self.cacheFileURL(name: Self.playlistTracksCacheName(playlistId: playlistId, isFavorites: isFavorites)),
-              let data = try? JSONEncoder().encode(tracks) else {
+              let url = Self.cacheFileURL(name: Self.playlistTracksCacheName(playlistId: playlistId, isFavorites: isFavorites)) else {
             return
         }
-        try? data.write(to: url, options: .atomic)
+        cachePersistQueue.async {
+            if let data = try? JSONEncoder().encode(tracks) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private func clearLocalSession() {

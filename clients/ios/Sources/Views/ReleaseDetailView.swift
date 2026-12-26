@@ -27,6 +27,7 @@ struct ReleaseDetailView: View {
     @State private var selectedArtistForNav: ArtistItem? = nil
     @State private var showArtistPicker: Bool = false
     @State private var artistChoices: [String] = []
+    @State private var shareTarget: ShareTarget?
 
     private var allTracksLiked: Bool {
         !tracks.isEmpty && tracks.allSatisfy { playerManager.isLiked($0) }
@@ -84,16 +85,22 @@ struct ReleaseDetailView: View {
     var body: some View {
         ZStack {
             AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.42)
+                .equatable()
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 18) {
                     TrackArtworkView(
                         pathOrName: resolvedCover,
                         fingerprintKey: trackForAlbum?.uniqueKey ?? "",
-                        cornerRadius: 24
+                        cornerRadius: 24,
+                        maxPixelSize: 600
                     )
                     .frame(width: 210, height: 210)
-                    .shadow(color: playerManager.activePalette.primary.opacity(0.45), radius: 26, y: 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(Color.black.opacity(0.45))
+                            .shadow(color: playerManager.activePalette.primary.opacity(0.42), radius: 22, y: 10)
+                    )
                     .padding(.top, 10)
 
                     VStack(spacing: 6) {
@@ -118,7 +125,7 @@ struct ReleaseDetailView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.76), in: Capsule())
                             .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.8))
                         }
 
@@ -268,10 +275,11 @@ struct ReleaseDetailView: View {
                     } else {
                         LazyVStack(spacing: 2) {
                             ForEach(tracks) { track in
+                                let isCur = playerManager.currentTrack?.uniqueKey == track.uniqueKey
                                 TrackRowView(
                                     track: track,
-                                    isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
-                                    isPlaying: playerManager.isPlaying,
+                                    isCurrent: isCur,
+                                    isPlaying: isCur && playerManager.isPlaying,
                                     isLiked: playerManager.isLiked(track),
                                     isDownloaded: offlineManager.isDownloaded(track.uniqueKey),
                                     isDownloading: offlineManager.isDownloading(track.uniqueKey),
@@ -281,10 +289,17 @@ struct ReleaseDetailView: View {
                                     onToggleLike: {
                                         playerManager.toggleLike(track)
                                     },
+                                    onPlayNext: {
+                                        playerManager.playNext(track)
+                                    },
                                     onDownload: {
                                         Task { await offlineManager.download(track: track, apiClient: apiClient) }
-                                    }
+                                    },
+                                    onShare: (apiClient.isConnected || apiClient.isPreviewMode) ? {
+                                        shareTarget = .track(track)
+                                    } : nil
                                 )
+                                .equatable()
                             }
                         }
                         .padding(12)
@@ -296,6 +311,9 @@ struct ReleaseDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $shareTarget) { tgt in
+            ShareSheet(target: tgt)
+        }
         .navigationDestination(item: $selectedArtistForNav) { artist in
             ArtistDetailView(artist: artist)
         }

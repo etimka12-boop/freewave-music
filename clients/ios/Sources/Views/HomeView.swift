@@ -36,6 +36,7 @@ struct HomeView: View {
                     palette: playerManager.activePalette,
                     intensity: 0.45
                 )
+                .equatable()
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 24) {
@@ -292,6 +293,9 @@ struct HomeView: View {
                     ForEach(tracks) { track in
                         EditorialCoverCard(
                             track: track,
+                            isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
+                            isLiked: playerManager.isLiked(track),
+                            isDownloaded: offlineManager.isDownloaded(track.uniqueKey),
                             onTap: {
                                 if !apiClient.isConnected && !apiClient.isPreviewMode {
                                     if offlineManager.isDownloaded(track.uniqueKey) {
@@ -303,7 +307,23 @@ struct HomeView: View {
                                 } else {
                                     playerManager.play(track: track, in: tracks)
                                 }
-                            }
+                            },
+                            onPlayNext: {
+                                if !apiClient.isConnected && !apiClient.isPreviewMode && !offlineManager.isDownloaded(track.uniqueKey) {
+                                    playerManager.showToast("Трек не скачан для офлайн-режима")
+                                } else {
+                                    playerManager.playNext(track)
+                                }
+                            },
+                            onToggleLike: {
+                                playerManager.toggleLike(track)
+                            },
+                            onDownload: (apiClient.isConnected || apiClient.isPreviewMode) ? {
+                                Task { await offlineManager.download(track: track, apiClient: apiClient) }
+                            } : nil,
+                            onShare: (apiClient.isConnected || apiClient.isPreviewMode) ? {
+                                shareTarget = .track(track)
+                            } : nil
                         )
                     }
                 }
@@ -325,10 +345,11 @@ struct HomeView: View {
 
             LazyVStack(spacing: 2) {
                 ForEach(tracks.prefix(6)) { track in
+                    let isCur = playerManager.currentTrack?.uniqueKey == track.uniqueKey
                     TrackRowView(
                         track: track,
-                        isCurrent: playerManager.currentTrack?.uniqueKey == track.uniqueKey,
-                        isPlaying: playerManager.isPlaying,
+                        isCurrent: isCur,
+                        isPlaying: isCur && playerManager.isPlaying,
                         isLiked: playerManager.isLiked(track),
                         isDownloaded: offlineManager.isDownloaded(track.uniqueKey),
                         isDownloading: offlineManager.isDownloading(track.uniqueKey),
@@ -346,6 +367,13 @@ struct HomeView: View {
                         },
                         onToggleLike: {
                             playerManager.toggleLike(track)
+                        },
+                        onPlayNext: {
+                            if !apiClient.isConnected && !apiClient.isPreviewMode && !offlineManager.isDownloaded(track.uniqueKey) {
+                                playerManager.showToast("Трек не скачан для офлайн-режима")
+                            } else {
+                                playerManager.playNext(track)
+                            }
                         },
                         onDownload: {
                             Task { await offlineManager.download(track: track, apiClient: apiClient) }
@@ -442,7 +470,8 @@ struct NewReleaseCard: View {
             ZStack(alignment: .topLeading) {
                 TrackArtworkView(
                     pathOrName: release.coverProxyPath,
-                    cornerRadius: 18
+                    cornerRadius: 18,
+                    maxPixelSize: 400
                 )
                 .frame(width: 154, height: 154)
 
@@ -459,7 +488,7 @@ struct NewReleaseCard: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.76), in: Capsule())
 
                     Spacer(minLength: 2)
 
@@ -477,7 +506,6 @@ struct NewReleaseCard: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(Color.white.opacity(0.16), lineWidth: 0.9)
             )
-            .shadow(color: .black.opacity(0.32), radius: 10, y: 5)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(release.title)
@@ -497,65 +525,118 @@ struct NewReleaseCard: View {
 /// Editorial cinematic cover card for Recent section (full-bleed artwork + dark scrim + embedded title/play pill).
 struct EditorialCoverCard: View {
     let track: Track
+    var isCurrent: Bool = false
+    var isLiked: Bool = false
+    var isDownloaded: Bool = false
     let onTap: () -> Void
+    var onPlayNext: (() -> Void)? = nil
+    var onToggleLike: (() -> Void)? = nil
+    var onDownload: (() -> Void)? = nil
+    var onShare: (() -> Void)? = nil
 
     var body: some View {
-        Button(action: onTap) {
-            ZStack(alignment: .bottom) {
-                TrackArtworkView(
-                    pathOrName: track.coverProxyPath,
-                    fingerprintKey: track.uniqueKey,
-                    cornerRadius: 22
-                )
-                .frame(width: 168, height: 196)
+        ZStack(alignment: .topTrailing) {
+            Button(action: onTap) {
+                ZStack(alignment: .bottom) {
+                    TrackArtworkView(
+                        pathOrName: track.coverProxyPath,
+                        fingerprintKey: track.uniqueKey,
+                        cornerRadius: 22,
+                        maxPixelSize: 450
+                    )
+                    .frame(width: 168, height: 196)
 
-                LinearGradient(
-                    colors: [.clear, .clear, Color.black.opacity(0.62), Color.black.opacity(0.92)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    LinearGradient(
+                        colors: [.clear, .clear, Color.black.opacity(0.62), Color.black.opacity(0.92)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
 
-                VStack {
-                    HStack {
-                        Text(track.bitrateKbps > 0 ? "\(track.bitrateKbps)k" : "320k")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.80), in: Capsule())
-                        Spacer()
-                    }
-                    Spacer()
-                    HStack(alignment: .bottom, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(track.title)
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(track.artist)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .lineLimit(1)
+                    VStack {
+                        HStack {
+                            Text(track.bitrateKbps > 0 ? "\(track.bitrateKbps)k" : "320k")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.80), in: Capsule())
+                            Spacer()
                         }
-                        Spacer(minLength: 2)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(HMColors.brandGradient, in: Circle())
+                        Spacer()
+                        HStack(alignment: .bottom, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title)
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(track.artist)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 28, height: 28)
+                                .background(HMColors.brandGradient, in: Circle())
+                        }
                     }
+                    .padding(12)
                 }
-                .padding(12)
+                .frame(width: 168, height: 196)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 0.9)
+                )
             }
-            .frame(width: 168, height: 196)
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(Color.white.opacity(0.16), lineWidth: 0.9)
-            )
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+            .buttonStyle(.plain)
+
+            if let onPlayNext, !isCurrent {
+                Button(action: onPlayNext) {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .frame(width: 28, height: 28)
+                        .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.82), in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .padding(9)
+                .accessibilityLabel("Играть далее")
+            }
         }
-        .buttonStyle(.plain)
+        .contextMenu {
+            if let onPlayNext {
+                Button {
+                    onPlayNext()
+                } label: {
+                    Label("Играть далее", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+            }
+            if let onShare {
+                Button {
+                    onShare()
+                } label: {
+                    Label("Поделиться с другом", systemImage: "paperplane")
+                }
+            }
+            if let onToggleLike {
+                Button {
+                    onToggleLike()
+                } label: {
+                    Label(isLiked ? "Убрать из Любимых" : "В Любимые", systemImage: isLiked ? "heart.slash" : "heart")
+                }
+            }
+            if let onDownload, !isDownloaded {
+                Button {
+                    onDownload()
+                } label: {
+                    Label("Скачать офлайн", systemImage: "arrow.down.circle")
+                }
+            }
+        }
     }
 }
 
@@ -628,6 +709,7 @@ struct WaveStageHeroCard: View {
                     fingerprintKey: displayTrack?.uniqueKey ?? "",
                     accent: accent,
                     secondary: secondary,
+                    accentKey: currentMode.accent,
                     isPlaying: isPlayingAny || isPlayingWave,
                     isLoading: isLoadingWave,
                     isVisible: isVisible,
@@ -744,7 +826,6 @@ struct WaveStageHeroCard: View {
                             .overlay(
                                 Capsule().stroke(isSelected ? c.opacity(0.92) : Color.white.opacity(0.14), lineWidth: 1)
                             )
-                            .shadow(color: isSelected ? c.opacity(0.35) : .clear, radius: 10, y: 3)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("vibe_\(mode.id)")
@@ -829,6 +910,7 @@ struct WaveStageHeroCard: View {
                     .frame(width: 290, height: 290)
                     .offset(x: 55, y: 35)
             }
+            .drawingGroup(opaque: true)
             .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -843,7 +925,6 @@ struct WaveStageHeroCard: View {
                     lineWidth: 1.1
                 )
         )
-        .shadow(color: accent.opacity(0.22), radius: 24, y: 10)
         .animation(.easeInOut(duration: 0.35), value: selectedMode)
     }
 }

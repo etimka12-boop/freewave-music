@@ -1,4 +1,5 @@
 import CryptoKit
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -33,6 +34,39 @@ final class ArtworkCache {
 
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private let maxDiskBytes: Int = 80 * 1024 * 1024
+    private var writesSincePrune: Int = 0
+
+    private nonisolated static func decodeDownsampled(data: Data, maxPixelSize: Int) -> UIImage? {
+        let targetPx = max(64, maxPixelSize)
+        if let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetPx
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        return UIImage(data: data)?.preparingForDisplay()
+    }
+
+    private nonisolated static func decodeDownsampled(url: URL, maxPixelSize: Int) -> UIImage? {
+        let targetPx = max(64, maxPixelSize)
+        if let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetPx
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        return UIImage(contentsOfFile: url.path)?.preparingForDisplay()
+    }
 
     private static func diskKey(for key: String) -> String {
         let digest = SHA256.hash(data: Data(key.utf8))
@@ -52,22 +86,21 @@ final class ArtworkCache {
         mem.setObject(img, forKey: key as NSString, cost: max(1, cost))
     }
 
-    func loadRemote(key: String, url: URL) async -> UIImage? {
-        if let hit = mem.object(forKey: key as NSString) {
+    func loadRemote(key: String, url: URL, maxPixelSize: Int = 220) async -> UIImage? {
+        let memKey = "\(key)@\(maxPixelSize)"
+        if let hit = mem.object(forKey: memKey as NSString) {
             return hit
         }
-        if let diskURL = diskFileURL(for: key) {
+        if let diskURL = diskFileURL(for: key), FileManager.default.fileExists(atPath: diskURL.path) {
             let decodedDisk: UIImage? = await Task.detached(priority: .userInitiated) {
-                guard let diskData = try? Data(contentsOf: diskURL),
-                      let rawImg = UIImage(data: diskData) else { return nil }
-                return await rawImg.byPreparingForDisplay() ?? rawImg
+                Self.decodeDownsampled(url: diskURL, maxPixelSize: maxPixelSize)
             }.value
             if let decodedDisk {
-                set(decodedDisk, for: key)
+                set(decodedDisk, for: memKey)
                 return decodedDisk
             }
         }
-        if let existing = inFlight[key] {
+        if let existing = inFlight[memKey] {
             return await existing.value
         }
 
@@ -84,34 +117,37 @@ final class ArtworkCache {
                     if let diskTarget {
                         try? data.write(to: diskTarget, options: .atomic)
                     }
-                    guard let rawImg = UIImage(data: data) else { return nil }
-                    return await rawImg.byPreparingForDisplay() ?? rawImg
+                    return Self.decodeDownsampled(data: data, maxPixelSize: maxPixelSize)
                 }.value
                 return prepared
             } catch {
                 return nil
             }
         }
-        inFlight[key] = task
+        inFlight[memKey] = task
         let img = await task.value
-        inFlight.removeValue(forKey: key)
+        inFlight.removeValue(forKey: memKey)
         if let img {
-            set(img, for: key)
-            pruneDiskIfNeeded()
+            set(img, for: memKey)
+            writesSincePrune += 1
+            if writesSincePrune >= 30 {
+                writesSincePrune = 0
+                pruneDiskIfNeeded()
+            }
         }
         return img
     }
 
-    func loadLocalFile(key: String, path: String) async -> UIImage? {
-        if let hit = mem.object(forKey: key as NSString) {
+    func loadLocalFile(key: String, path: String, maxPixelSize: Int = 220) async -> UIImage? {
+        let memKey = "\(key)@\(maxPixelSize)"
+        if let hit = mem.object(forKey: memKey as NSString) {
             return hit
         }
         let img: UIImage? = await Task.detached(priority: .userInitiated) {
-            guard let rawImg = UIImage(contentsOfFile: path) else { return nil }
-            return await rawImg.byPreparingForDisplay() ?? rawImg
+            Self.decodeDownsampled(url: URL(fileURLWithPath: path), maxPixelSize: maxPixelSize)
         }.value
         if let img {
-            set(img, for: key)
+            set(img, for: memKey)
         }
         return img
     }
@@ -151,14 +187,28 @@ struct TrackArtworkView: View {
     var fingerprintKey: String = ""
     var cornerRadius: CGFloat = 12
     var isCircular: Bool = false
+    var maxPixelSize: Int = 220
     var onImageLoaded: ((UIImage) -> Void)? = nil
 
     @State private var uiImage: UIImage?
 
+    private func cachedSyncImage() -> UIImage? {
+        if !fingerprintKey.isEmpty,
+           let cachedOffline = ArtworkCache.shared.image(for: "offline|\(fingerprintKey)@\(maxPixelSize)") {
+            return cachedOffline
+        }
+        if !pathOrName.isEmpty,
+           let cachedRemote = ArtworkCache.shared.image(for: "\(pathOrName)@\(maxPixelSize)") {
+            return cachedRemote
+        }
+        return nil
+    }
+
     var body: some View {
+        let activeImage = uiImage ?? cachedSyncImage()
         ZStack {
-            if let uiImage {
-                Image(uiImage: uiImage)
+            if let activeImage {
+                Image(uiImage: activeImage)
                     .resizable()
                     .scaledToFill()
             } else {
@@ -186,7 +236,7 @@ struct TrackArtworkView: View {
                 }
             }
         )
-        .task(id: pathOrName + "|" + fingerprintKey) {
+        .task(id: "\(pathOrName)|\(fingerprintKey)|\(maxPixelSize)") {
             await loadArtwork()
         }
     }
@@ -195,8 +245,12 @@ struct TrackArtworkView: View {
         // 1. Offline cover on device (off-main-thread decode + zero @EnvironmentObject churn)
         if !fingerprintKey.isEmpty,
            let offlineURL = OfflineManager.cachedLocalCoverURL(for: fingerprintKey) {
-            if let img = await ArtworkCache.shared.loadLocalFile(key: "offline|\(fingerprintKey)", path: offlineURL.path) {
-                self.uiImage = img
+            if let img = await ArtworkCache.shared.loadLocalFile(
+                key: "offline|\(fingerprintKey)",
+                path: offlineURL.path,
+                maxPixelSize: maxPixelSize
+            ) {
+                if self.uiImage !== img { self.uiImage = img }
                 onImageLoaded?(img)
                 return
             }
@@ -206,8 +260,8 @@ struct TrackArtworkView: View {
             self.uiImage = nil
             return
         }
-        if let cached = ArtworkCache.shared.image(for: pathOrName) {
-            self.uiImage = cached
+        if let cached = ArtworkCache.shared.image(for: "\(pathOrName)@\(maxPixelSize)") {
+            if self.uiImage !== cached { self.uiImage = cached }
             onImageLoaded?(cached)
             return
         }
@@ -216,8 +270,13 @@ struct TrackArtworkView: View {
         if !pathOrName.contains("/") {
             let bundlePath = Bundle.main.path(forResource: pathOrName, ofType: nil, inDirectory: "PreviewCovers")
                 ?? Bundle.main.path(forResource: pathOrName, ofType: nil)
-            if let p = bundlePath, let img = await ArtworkCache.shared.loadLocalFile(key: pathOrName, path: p) {
-                self.uiImage = img
+            if let p = bundlePath,
+               let img = await ArtworkCache.shared.loadLocalFile(
+                   key: pathOrName,
+                   path: p,
+                   maxPixelSize: maxPixelSize
+               ) {
+                if self.uiImage !== img { self.uiImage = img }
                 onImageLoaded?(img)
                 return
             }
@@ -228,7 +287,7 @@ struct TrackArtworkView: View {
 
         // 3. Remote server cover proxy (memory LRU + persistent disk cache + request coalescing)
         guard let url = APIClient.shared?.authenticatedURL(for: pathOrName) else { return }
-        if let img = await ArtworkCache.shared.loadRemote(key: pathOrName, url: url) {
+        if let img = await ArtworkCache.shared.loadRemote(key: pathOrName, url: url, maxPixelSize: maxPixelSize) {
             self.uiImage = img
             onImageLoaded?(img)
         }
@@ -254,6 +313,7 @@ struct TrackRowView: View, Equatable {
     var isDownloading: Bool = false
     let onTap: () -> Void
     let onToggleLike: () -> Void
+    var onPlayNext: (() -> Void)? = nil
     var onDownload: (() -> Void)? = nil
     var onShare: (() -> Void)? = nil
 
@@ -264,6 +324,9 @@ struct TrackRowView: View, Equatable {
             && lhs.isLiked == rhs.isLiked
             && lhs.isDownloaded == rhs.isDownloaded
             && lhs.isDownloading == rhs.isDownloading
+            && (lhs.onPlayNext != nil) == (rhs.onPlayNext != nil)
+            && (lhs.onDownload != nil) == (rhs.onDownload != nil)
+            && (lhs.onShare != nil) == (rhs.onShare != nil)
     }
 
     var body: some View {
@@ -314,7 +377,19 @@ struct TrackRowView: View, Equatable {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
+                if let onPlayNext, !isCurrent {
+                    Button(action: onPlayNext) {
+                        Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .frame(width: 28, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Играть далее")
+                }
+
                 if isDownloading {
                     ProgressView()
                         .tint(.white)
@@ -341,6 +416,13 @@ struct TrackRowView: View, Equatable {
         }
         .padding(.vertical, 6)
         .contextMenu {
+            if let onPlayNext {
+                Button {
+                    onPlayNext()
+                } label: {
+                    Label("Играть далее", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+            }
             if let onShare {
                 Button {
                     onShare()
@@ -411,7 +493,7 @@ struct PlaylistGridCover: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(HMColors.heartRed)
                     .padding(8)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.78), in: Circle())
                     .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 0.8))
                     .padding(10)
             }

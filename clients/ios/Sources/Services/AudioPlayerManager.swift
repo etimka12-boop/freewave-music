@@ -207,13 +207,37 @@ final class AudioPlayerManager: ObservableObject {
         likeStateMap[track.uniqueKey] ?? track.liked
     }
 
+    private func setPlaying(_ v: Bool) {
+        if isPlaying != v {
+            isPlaying = v
+        }
+    }
+
+    private func setBuffering(_ v: Bool) {
+        if isBuffering != v {
+            isBuffering = v
+        }
+    }
+
     func syncLikedState(from tracks: [Track]) {
+        var updated = likeStateMap
+        var changed = false
         for t in tracks {
-            likeStateMap[t.uniqueKey] = t.liked
+            let k = t.uniqueKey
+            if updated[k] != t.liked {
+                updated[k] = t.liked
+                changed = true
+            }
+        }
+        if changed {
+            likeStateMap = updated
         }
         if var cur = currentTrack {
-            cur.liked = isLiked(cur)
-            currentTrack = cur
+            let nextLiked = updated[cur.uniqueKey] ?? cur.liked
+            if cur.liked != nextLiked {
+                cur.liked = nextLiked
+                currentTrack = cur
+            }
         }
     }
 
@@ -249,16 +273,24 @@ final class AudioPlayerManager: ObservableObject {
 
     func markTracksLiked(_ tracks: [Track]) {
         let keySet = Set(tracks.map(\.uniqueKey))
+        var updated = likeStateMap
+        var changed = false
         for k in keySet {
-            likeStateMap[k] = true
+            if updated[k] != true {
+                updated[k] = true
+                changed = true
+            }
             offlineManager?.updateTrackLiked(key: k, liked: true)
         }
-        if var cur = currentTrack, keySet.contains(cur.uniqueKey) {
+        if changed {
+            likeStateMap = updated
+        }
+        if var cur = currentTrack, keySet.contains(cur.uniqueKey), !cur.liked {
             cur.liked = true
             currentTrack = cur
             updateNowPlayingInfo()
         }
-        for i in queue.indices where keySet.contains(queue[i].uniqueKey) {
+        for i in queue.indices where keySet.contains(queue[i].uniqueKey) && !queue[i].liked {
             queue[i].liked = true
         }
     }
@@ -590,6 +622,50 @@ final class AudioPlayerManager: ObservableObject {
         startPlayingCurrent(initialSeek: 0, crossfadeDuration: skipCF)
     }
 
+    func playNext(_ track: Track) {
+        if queue.isEmpty || currentTrack == nil {
+            play(track: track, in: [track])
+            showToast("▶️ Запускаю: \(track.title)")
+            return
+        }
+        let key = track.uniqueKey
+        if key == currentTrack?.uniqueKey {
+            showToast("Этот трек уже играет")
+            return
+        }
+        syncLikedState(from: [track])
+        let curIdx = max(0, min(currentIndex, queue.count - 1))
+        var idx = curIdx + 1
+        while idx < queue.count {
+            if queue[idx].uniqueKey == key {
+                queue.remove(at: idx)
+            } else {
+                idx += 1
+            }
+        }
+        let insertIdx = min(curIdx + 1, queue.count)
+        queue.insert(track, at: insertIdx)
+
+        let haptic = UIImpactFeedbackGenerator(style: .light)
+        haptic.impactOccurred()
+
+        if let remote = activeRemoteDevice {
+            let (qSlice, localIdx) = remoteQueueSlice(queue: self.queue, index: curIdx)
+            if let cur = currentTrack {
+                let payload: [String: Any] = [
+                    "track": cur.toRemoteDictionary(),
+                    "queue": qSlice.map { $0.toRemoteDictionary() },
+                    "queue_index": localIdx,
+                    "wave_mode": activeWaveMode as Any,
+                ]
+                sendRemoteAction(remote, action: "play_track", payload: payload)
+            }
+        } else {
+            prefetchUpcoming(from: insertIdx)
+        }
+        showToast("⏭ Следующим: \(track.title)")
+    }
+
     @discardableResult
     func startWave(mode: String = "balance", seedTrack: Track? = nil, seedArtist: String = "", seedTitle: String = "") async -> Bool {
         guard !isStartingWave, let apiClient else { return false }
@@ -824,7 +900,7 @@ final class AudioPlayerManager: ObservableObject {
         Task.detached(priority: .utility) { [weak self] in
             let next = ArtworkColorExtractor.extract(from: image)
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.activePalette != next else { return }
                 withAnimation(.easeInOut(duration: 0.6)) {
                     self.activePalette = next
                 }
@@ -946,19 +1022,19 @@ final class AudioPlayerManager: ObservableObject {
                 guard let self, self.player === pl, !self.isPausedByFade else { return }
                 switch pl.timeControlStatus {
                 case .playing:
-                    self.isPlaying = true
-                    self.isBuffering = false
+                    self.setPlaying(true)
+                    self.setBuffering(false)
                     self.retryCountForCurrent = 0
                     self.stallWatchdogTask?.cancel()
                     self.stallWatchdogTask = nil
                     self.updateNowPlayingInfo()
                 case .waitingToPlayAtSpecifiedRate:
-                    self.isPlaying = true
-                    self.isBuffering = true
+                    self.setPlaying(true)
+                    self.setBuffering(true)
                     self.updateNowPlayingInfo()
                 case .paused:
-                    self.isPlaying = false
-                    self.isBuffering = false
+                    self.setPlaying(false)
+                    self.setBuffering(false)
                     self.updateNowPlayingInfo()
                 @unknown default:
                     break
@@ -975,18 +1051,20 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        let interval = CMTime(seconds: 0.15, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         self.timeObserver = av.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             let secs = CMTimeGetSeconds(time)
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self, self.player === av else { return }
-                if secs.isFinite && secs >= 0 {
-                    self.currentTime = secs
+                if secs.isFinite && secs >= 0 && abs(self.progressStore.currentTime - secs) > 0.08 {
+                    self.progressStore.currentTime = secs
                 }
                 if let dur = av.currentItem?.duration {
                     let d = CMTimeGetSeconds(dur)
                     if d.isFinite && d > 0 {
-                        self.duration = d
+                        if abs(self.progressStore.duration - d) > 0.25 {
+                            self.progressStore.duration = d
+                        }
                         if abs(d - self.lastNowPlayingDurationSynced) > 0.5 {
                             self.lastNowPlayingDurationSynced = d
                             self.updateNowPlayingInfo()
@@ -994,17 +1072,19 @@ final class AudioPlayerManager: ObservableObject {
                     }
                 }
                 if av.timeControlStatus == .playing {
-                    self.isBuffering = false
+                    self.setBuffering(false)
                 }
 
                 let cf = self.crossfadeSeconds
                 if cf >= 1.0,
                    !self.crossfadeTriggeredForCurrent,
-                   self.duration > cf + 6.0,
+                   self.progressStore.duration > cf + 6.0,
                    secs > 1.0,
-                   (self.duration - secs) <= cf {
+                   (self.progressStore.duration - secs) <= cf {
                     self.crossfadeTriggeredForCurrent = true
-                    await self.advanceWithCrossfade(duration: cf)
+                    Task { @MainActor [weak self] in
+                        await self?.advanceWithCrossfade(duration: cf)
+                    }
                 }
             }
         }
@@ -1425,28 +1505,45 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func applyRemoteDeviceSnapshot(_ device: RemoteDevice, serverTime: Double) {
-        activeRemoteDevice = device
+        if activeRemoteDevice != device {
+            activeRemoteDevice = device
+        }
         let st = device.state
-        remoteVolume = st.volume
+        if abs(remoteVolume - st.volume) > 0.005 {
+            remoteVolume = st.volume
+        }
         if !st.queue.isEmpty {
             syncLikedState(from: st.queue)
-            queue = st.queue
-            currentIndex = max(0, min(st.queueIndex, st.queue.count - 1))
+            if queue != st.queue {
+                queue = st.queue
+            }
+            let newIdx = max(0, min(st.queueIndex, st.queue.count - 1))
+            if currentIndex != newIdx {
+                currentIndex = newIdx
+            }
         }
         if let tr = st.track {
             syncLikedState(from: [tr])
-            currentTrack = tr
+            if currentTrack != tr {
+                currentTrack = tr
+            }
         }
-        isPlaying = st.isPlaying
-        isBuffering = st.isBuffering
-        activeWaveMode = st.activeWaveMode
+        setPlaying(st.isPlaying)
+        setBuffering(st.isBuffering)
+        if activeWaveMode != st.activeWaveMode {
+            activeWaveMode = st.activeWaveMode
+        }
         let effDuration = st.duration > 0 ? st.duration : Double(st.track?.durationS ?? 0)
-        duration = effDuration
+        if abs(progressStore.duration - effDuration) > 0.25 {
+            progressStore.duration = effDuration
+        }
         let lag = (st.isPlaying && serverTime > 0 && st.updatedAt > 0)
             ? max(0, min(serverTime - st.updatedAt, 15.0))
             : 0
         let estPos = min(max(effDuration, st.position + lag), st.position + lag)
-        currentTime = estPos
+        if abs(progressStore.currentTime - estPos) > 0.25 {
+            progressStore.currentTime = estPos
+        }
         lastRemoteBasePos = estPos
         lastRemoteUpdatedAt = Date()
     }

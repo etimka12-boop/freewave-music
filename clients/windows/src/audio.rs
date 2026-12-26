@@ -227,6 +227,29 @@ struct AudioInner {
     toast_cb: RwLock<Option<Arc<dyn Fn(String) + Send + Sync>>>,
 }
 
+fn insert_track_next(queue: &mut Vec<Track>, current_index: usize, track: Track) -> bool {
+    if queue.is_empty() {
+        queue.push(track);
+        return true;
+    }
+    let cur = current_index.min(queue.len() - 1);
+    let key = track.unique_key();
+    if queue[cur].unique_key() == key {
+        return false;
+    }
+    let mut i = cur + 1;
+    while i < queue.len() {
+        if queue[i].unique_key() == key {
+            queue.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    let ins = (cur + 1).min(queue.len());
+    queue.insert(ins, track);
+    true
+}
+
 impl AudioEngine {
     pub fn new(
         api: ApiClient,
@@ -425,6 +448,26 @@ impl AudioEngine {
         list.shuffle(&mut rng);
         let first = list[0].clone();
         self.play(first, Some(list), None);
+    }
+
+    pub fn play_next(&self, mut track: Track) -> bool {
+        track.normalize_paths();
+        let next_idx = {
+            let mut g = self.write_snap();
+            if g.queue.is_empty() {
+                drop(g);
+                self.play(track, None, None);
+                return true;
+            }
+            if !insert_track_next(&mut g.queue, g.current_index, track) {
+                return false;
+            }
+            let cur = g.current_index.min(g.queue.len() - 1);
+            (cur + 1).min(g.queue.len() - 1)
+        };
+        self.prebuffer_upcoming(next_idx);
+        self.notify_ui(true);
+        true
     }
 
     pub fn shuffle_queue_keeping_current(&self) -> usize {
@@ -1418,6 +1461,29 @@ mod tests {
         assert_eq!(format_wave_label("seed", "Kizaru", ""), "Волна: Kizaru");
         assert_eq!(format_wave_label("balance:drive", "", ""), "Волна: Драйв");
         assert_eq!(format_wave_label("balance", "", ""), "Моя Волна");
+    }
+
+    #[test]
+    fn test_insert_track_next() {
+        let mk = |id: i64| Track {
+            id,
+            artist: format!("Artist {id}"),
+            title: format!("Track {id}"),
+            ..Default::default()
+        };
+        let mut empty = Vec::new();
+        assert!(insert_track_next(&mut empty, 0, mk(10)));
+        assert_eq!(empty.iter().map(|t| t.id).collect::<Vec<_>>(), vec![10]);
+
+        let mut q = vec![mk(1), mk(2), mk(3), mk(4)];
+        assert!(!insert_track_next(&mut q, 1, mk(2)));
+        assert_eq!(q.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+
+        assert!(insert_track_next(&mut q, 1, mk(4)));
+        assert_eq!(q.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2, 4, 3]);
+
+        assert!(insert_track_next(&mut q, 1, mk(99)));
+        assert_eq!(q.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2, 99, 4, 3]);
     }
 
     #[test]

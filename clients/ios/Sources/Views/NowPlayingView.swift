@@ -22,6 +22,7 @@ struct NowPlayingView: View {
         NavigationStack {
             ZStack {
                 AuroraMeshBackground(palette: playerManager.activePalette, intensity: 0.78)
+                    .equatable()
 
                 if let track {
                     let isLiked = playerManager.isLiked(track)
@@ -438,10 +439,11 @@ struct NowPlayingView: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 4) {
                     ForEach(playerManager.queue) { item in
+                        let isCur = item.uniqueKey == playerManager.currentTrack?.uniqueKey
                         TrackRowView(
                             track: item,
-                            isCurrent: item.uniqueKey == playerManager.currentTrack?.uniqueKey,
-                            isPlaying: playerManager.isPlaying,
+                            isCurrent: isCur,
+                            isPlaying: isCur && playerManager.isPlaying,
                             isLiked: playerManager.isLiked(item),
                             isDownloaded: offlineManager.isDownloaded(item.uniqueKey),
                             isDownloading: offlineManager.isDownloading(item.uniqueKey),
@@ -450,8 +452,15 @@ struct NowPlayingView: View {
                             },
                             onToggleLike: {
                                 playerManager.toggleLike(item)
-                            }
+                            },
+                            onPlayNext: isCur ? nil : {
+                                playerManager.playNext(item)
+                            },
+                            onShare: (apiClient.isConnected || apiClient.isPreviewMode) ? {
+                                shareTarget = .track(item)
+                            } : nil
                         )
+                        .equatable()
                     }
                 }
                 .padding(12)

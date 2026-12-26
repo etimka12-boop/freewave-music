@@ -728,6 +728,18 @@ impl FreeWaveApp {
         self.audio.next_track();
     }
 
+    fn queue_play_next(&mut self, tr: Track) {
+        if !self.online && !self.offline_keys.contains(&tr.unique_key()) {
+            self.show_toast("Трек не скачан для офлайн-режима");
+            return;
+        }
+        if self.audio.play_next(tr.clone()) {
+            self.show_toast(format!("Следующим: {} — {}", tr.artist, tr.title));
+        } else {
+            self.show_toast("Этот трек уже играет");
+        }
+    }
+
     fn download_track(&mut self, tr: Track, ctx: &Context) {
         let key = tr.unique_key();
         if self.offline_keys.contains(&key) || self.downloading_keys.contains(&key) {
@@ -738,7 +750,7 @@ impl FreeWaveApp {
         let tx = self.ev_tx.clone();
         let ctx_c = ctx.clone();
         self.rt.spawn(async move {
-            match api.fetch_audio_bytes(&tr).await {
+            match api.fetch_audio_bytes_opts(&tr, true).await {
                 Ok((bytes, ext)) => {
                     let cov = api.fetch_cover_bytes(&tr.cover_proxy_path).await;
                     let ok = api
@@ -778,8 +790,9 @@ impl FreeWaveApp {
         let ctx_c = ctx.clone();
         self.rt.spawn(async move {
             let mut done = 0usize;
+            let mut failed = 0usize;
             for tr in pending {
-                if let Ok((bytes, ext)) = api.fetch_audio_bytes(&tr).await {
+                if let Ok((bytes, ext)) = api.fetch_audio_bytes_opts(&tr, false).await {
                     let cov = api.fetch_cover_bytes(&tr.cover_proxy_path).await;
                     if api
                         .storage
@@ -787,7 +800,11 @@ impl FreeWaveApp {
                         .is_ok()
                     {
                         done += 1;
+                    } else {
+                        failed += 1;
                     }
+                } else {
+                    failed += 1;
                 }
                 let list = api.storage.load_offline_manifest();
                 let sz = api.storage.total_offline_bytes();
@@ -796,7 +813,12 @@ impl FreeWaveApp {
                 ctx_c.request_repaint();
             }
             let _ = tx.send(AppEvent::BatchProgress(None));
-            let _ = tx.send(AppEvent::Toast(format!("Скачано треков: {done}")));
+            let msg = if failed == 0 {
+                format!("Скачано треков: {done}")
+            } else {
+                format!("Скачано: {done}, не удалось: {failed}")
+            };
+            let _ = tx.send(AppEvent::Toast(msg));
             ctx_c.request_repaint();
         });
     }
@@ -1334,7 +1356,7 @@ impl FreeWaveApp {
                 ui.add_space(6.0);
 
                 // Title & artist clickable area
-                let text_w = (ui.available_width() - 214.0).max(90.0);
+                let text_w = (ui.available_width() - 238.0).max(90.0);
                 ui.allocate_ui_with_layout(Vec2::new(text_w, 42.0), Layout::top_down(Align::Min), |ui| {
                     let title_col = if is_current { BRAND_CORAL } else { TEXT_PRIMARY };
                     let title_resp = ui.add(
@@ -1406,6 +1428,17 @@ impl FreeWaveApp {
                         self.open_share_modal(ShareModalTarget::Track(tr.clone()), ctx);
                     }
 
+                    if !is_current {
+                        ui.add_space(4.0);
+                        if ui
+                            .add(egui::Button::new(RichText::new("⏭").size(14.5).color(TEXT_SECONDARY)).frame(false))
+                            .on_hover_text("Играть далее (следующим в очереди)")
+                            .clicked()
+                        {
+                            self.queue_play_next(tr.clone());
+                        }
+                    }
+
                     ui.add_space(4.0);
                     if ui
                         .add(egui::Button::new(RichText::new("≈").size(15.5).strong().color(BRAND_MINT)).frame(false))
@@ -1455,6 +1488,38 @@ impl FreeWaveApp {
                 Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(255, 255, 255, 18)),
             );
         }
+        resp.response.context_menu(|ui| {
+            if !is_current {
+                if ui.button("⏭ Играть далее").clicked() {
+                    self.queue_play_next(tr.clone());
+                    ui.close_menu();
+                }
+            }
+            if ui.button("≈ Волна по треку").clicked() {
+                self.audio.start_wave(
+                    "seed".into(),
+                    tr.artist.clone(),
+                    tr.title.clone(),
+                    Some(format!("Волна: {} — {}", tr.artist, tr.title)),
+                );
+                ui.close_menu();
+            }
+            let like_label = if is_liked { "♥ Убрать из Любимых" } else { "♡ В Любимые" };
+            if ui.button(like_label).clicked() {
+                self.toggle_like(tr.clone(), ctx);
+                ui.close_menu();
+            }
+            if !is_off && !is_dl && self.online {
+                if ui.button("⬇ Скачать офлайн").clicked() {
+                    self.download_track(tr.clone(), ctx);
+                    ui.close_menu();
+                }
+            }
+            if ui.button("✉ Поделиться с другом").clicked() {
+                self.open_share_modal(ShareModalTarget::Track(tr.clone()), ctx);
+                ui.close_menu();
+            }
+        });
     }
 
     fn draw_virtual_track_list(
@@ -3282,6 +3347,13 @@ impl FreeWaveApp {
                                                     .clicked()
                                                 {
                                                     self.audio.play(tr.clone(), Some(vec![tr.clone()]), None);
+                                                }
+                                                if ui
+                                                    .add(egui::Button::new("⏭ Далее").fill(BG_CARD))
+                                                    .on_hover_text("Поставить следующим в очередь")
+                                                    .clicked()
+                                                {
+                                                    self.queue_play_next(tr.clone());
                                                 }
                                             }
                                             let already_acc = self.inbox_accepted.contains(&item.id);
